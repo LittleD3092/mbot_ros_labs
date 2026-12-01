@@ -68,14 +68,27 @@ std::vector<geometry_msgs::msg::Point> FrontierExplorer::detectFrontiers(
     int robot_gx, int robot_gy,
     const ObstacleDistanceGrid &dist_grid)
 {
+    (void)robot_gx;
+    (void)robot_gy;
+
     int width = dist_grid.getWidth();
     int height = dist_grid.getHeight();
     std::vector<geometry_msgs::msg::Point> frontier_points;
 
     // TODO: How would you define and find frontiers
     // use isFrontierCell()
-    (void)robot_gx; (void)robot_gy;
-    (void) width; (void)height;
+    // Search radius around the robot (in grid cells)
+    const int search_radius = 100;
+    const int y_end = std::min(height, robot_gy + search_radius);
+    const int x_end = std::min(width, robot_gx + search_radius);
+
+    for (int y = std::max(0, robot_gy - search_radius); y < y_end; ++y) {
+        for (int x = std::max(0, robot_gx - search_radius); x < x_end; ++x) {
+            if (isFrontierCell(x, y, dist_grid)) {
+                frontier_points.push_back(gridToWorld(x, y, dist_grid));
+            }
+        }
+    }
 
     return frontier_points;
 }
@@ -88,8 +101,49 @@ std::vector<geometry_msgs::msg::Point> FrontierExplorer::clusterFrontiers(
     std::vector<geometry_msgs::msg::Point> centroids;
 
     // TODO: we cluster frontiers to centroids and return the vector
-    geometry_msgs::msg::Point centroid;
-    centroids.push_back(centroid);
+    // Distance threshold for grouping frontier points (meters)
+    const double cluster_distance = 0.3;
+    const double cluster_dist_sq = cluster_distance * cluster_distance;
+
+    // Track which frontier points have already been clustered
+    std::vector<bool> visited(frontiers.size(), false);
+
+    for (size_t i = 0; i < frontiers.size(); ++i) {
+        if (visited[i]) continue;
+
+        // BFS to grow a cluster, accumulating the centroid sum as we go
+        geometry_msgs::msg::Point centroid;
+        size_t count = 0;
+        std::queue<size_t> q;
+
+        q.push(i);
+        visited[i] = true;
+
+        while (!q.empty()) {
+            const size_t current = q.front();
+            q.pop();
+
+            centroid.x += frontiers[current].x;
+            centroid.y += frontiers[current].y;
+            ++count;
+
+            for (size_t j = 0; j < frontiers.size(); ++j) {
+                if (visited[j]) continue;
+
+                const double dx = frontiers[current].x - frontiers[j].x;
+                const double dy = frontiers[current].y - frontiers[j].y;
+
+                if (dx * dx + dy * dy < cluster_dist_sq) {
+                    visited[j] = true;
+                    q.push(j);
+                }
+            }
+        }
+
+        centroid.x /= count;
+        centroid.y /= count;
+        centroids.push_back(centroid);
+    }
 
     return centroids;
 }

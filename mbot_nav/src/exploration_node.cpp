@@ -29,7 +29,6 @@ public:
             "/map",
             rclcpp::QoS(rclcpp::KeepLast(1)).transient_local().reliable(),
             std::bind(&ExplorationNode::mapCallback, this, std::placeholders::_1));
-
         // Timer to run frontier selection
         timer_ = this->create_wall_timer(
             std::chrono::duration<double>(1.0),
