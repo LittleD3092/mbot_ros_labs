@@ -155,8 +155,9 @@ bool FrontierExplorer::isFrontierCell(int x, int y, const ObstacleDistanceGrid &
         return false;
     }
 
-    // Must be a free cell (occupancy = 0)
-    if (dist_grid.getOccupancy(x, y) != 0) {
+    // Must be a free cell (occupancy < kFreeThreshold)
+    const int8_t occ = dist_grid.getOccupancy(x, y);
+    if (occ < 0 || occ >= kFreeThreshold) {
         return false;
     }
 

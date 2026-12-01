@@ -26,6 +26,9 @@ public:
     double max_cluster_link_distance = 0.15;
 
 private:
+    // Occupancy (0-100) below which a known cell counts as free
+    static constexpr int8_t kFreeThreshold = 25;
+
     // Detects frontier cells and returns their world coordinates
     std::vector<geometry_msgs::msg::Point> detectFrontiers(
         int robot_gx, int robot_gy,
