@@ -12,6 +12,8 @@
 #include <memory>
 #include <optional>
 #include <cmath>
+#include <algorithm>
+#include <limits>
 #include "obstacle_distance_grid.hpp"
 #include "utils.hpp"
 
@@ -92,6 +94,21 @@ private:
     std::optional<geometry_msgs::msg::Pose2D> goal_pose_;
     double goal_reached_threshold_ = 0.15;
 
+    // The path the controller is following. Kept until it is no longer clear,
+    // so the controller isn't handed a slightly different path every second.
+    std::optional<mbot_interfaces::msg::Pose2DArray> current_path_;
+    // Clearance (m) a kept path must still have. Lower than the planner's
+    // kMinClearance (0.13) on purpose (hysteresis): smoothed paths run right at
+    // the planner's limit, and small map updates pushed them ~0.5 cm under it,
+    // which replanned (and turned the robot) every few seconds. 0.11 still
+    // leaves 1 cm around the 0.10 m robot radius.
+    double path_clearance_ = 0.11;
+    // planPath doesn't send the controller waypoints closer than this to the robot (m)
+    static constexpr double kSkipRadius = 0.08;
+    // Clearance (m) for a second planning try when there is no path with kMinClearance.
+    // Same as path_clearance_, so the path isn't immediately "blocked" again.
+    static constexpr float kFallbackClearance = 0.11f;
+
     // Planners
     Planner planner_;
     ObstacleDistanceGrid dist_grid_;
@@ -148,22 +165,29 @@ private:
         }
     }
 
-    void updateRobotPose()
+    // Read the latest map -> base_footprint into robot_pose_. False if TF isn't available.
+    bool lookupRobotPose()
     {
-        geometry_msgs::msg::Pose2D pose;
         try {
             geometry_msgs::msg::TransformStamped transform =
                 tf_buffer_->lookupTransform("map", "base_footprint", tf2::TimePointZero);
 
-            // Extract position
+            geometry_msgs::msg::Pose2D pose;
             pose.x     = transform.transform.translation.x;
             pose.y     = transform.transform.translation.y;
             pose.theta = yawFromQuaternion(transform.transform.rotation);
             robot_pose_ = pose;
+            return true;
         } catch (tf2::TransformException& ex) {
             RCLCPP_WARN(this->get_logger(), "Robot pose TF map->base_footprint look up error: %s", ex.what());
-            return;
+            return false;
         }
+    }
+
+    void updateRobotPose()
+    {
+        if (!lookupRobotPose()) return;
+        const geometry_msgs::msg::Pose2D pose = *robot_pose_;
 
         // Check if goal has been reached
         if (goal_pose_) {
@@ -173,8 +197,11 @@ private:
             if (dist <= goal_reached_threshold_) {
                 RCLCPP_INFO(this->get_logger(), "Goal reached.");
                 goal_pose_.reset();  // Clear goal so we stop replanning
-            } else {
-                // Still navigating to goal - replan with current robot pose
+                current_path_.reset();
+            } else if (!current_path_ || !isPathFree(*current_path_, pose)) {
+                // Replan only when there is no path or the map changed and the
+                // current one is no longer clear. Replanning every second made
+                // the robot turn back and forth toward each new first waypoint.
                 planPath();
             }
         }
@@ -188,6 +215,13 @@ private:
             return;
         }
 
+        // Plan from where the robot is now. robot_pose_ is otherwise only updated
+        // once a second, so a new goal was planned from a pose up to 1 s old: the
+        // path then started behind the moving robot and it turned around to reach it.
+        if (pose_source_ == "tf") {
+            lookupRobotPose();
+        }
+
         if (!robot_pose_ || !goal_pose_) {
             RCLCPP_WARN(this->get_logger(), "Missing robot_pose or goal_pose");
             return;
@@ -195,15 +229,132 @@ private:
 
         mbot_interfaces::msg::Pose2DArray path;
         bool success = planner_.planPath(dist_grid_, robot_pose_.value(), goal_pose_.value(), path);
+        if (!success) {
+            // Narrow passages: the true gap can be ~34 cm, which leaves only 8 cm for SLAM
+            // to draw the walls too close before the planner's 26 cm (2 x 0.13) no longer
+            // fits, and then there's no way home. Try again with less clearance; the robot
+            // (0.10 m radius) still fits.
+            success = planner_.planPath(dist_grid_, robot_pose_.value(), goal_pose_.value(),
+                                        path, kFallbackClearance);
+            if (success) {
+                RCLCPP_INFO(this->get_logger(), "Planned with the fallback clearance %.2f m.",
+                            kFallbackClearance);
+            }
+        }
 
         if (!success || path.poses.empty()) {
             RCLCPP_WARN(this->get_logger(), "Failed to plan path from (%.2f, %.2f) to (%.2f, %.2f)",
                         robot_pose_->x, robot_pose_->y, goal_pose_->x, goal_pose_->y);
+            // Stop the robot to prevent the robot following an invalid path
+            publishWaypoints(mbot_interfaces::msg::Pose2DArray());
+            current_path_.reset();
             return;
         }
 
-        publishWaypoints(path);
+        current_path_ = path;
+        // The first pose is the robot's own (start) cell, or the free cell A* snapped
+        // the start to. The robot is already there, so don't send it to the controller:
+        // if it's a few cm behind, the controller turns around to reach it.
+        // (current_path_ keeps it, for isPathFree's check of the first segment.)
+        mbot_interfaces::msg::Pose2DArray waypoints = path;
+        if (waypoints.poses.size() > 1) {
+            waypoints.poses.erase(waypoints.poses.begin());
+        }
+        // Also skip the next waypoints while they're within kSkipRadius of the robot.
+        // Near a wall, A*'s next corner can be only a few cm away in a different direction
+        // than the rest of the path; the controller turned to face it first, often the
+        // opposite way to the turn it was already making. Only skip if driving straight
+        // to the waypoint after it keeps path_clearance_.
+        const auto& r = robot_pose_.value();
+        while (waypoints.poses.size() > 1 &&
+               std::hypot(waypoints.poses[0].x - r.x, waypoints.poses[0].y - r.y) < kSkipRadius &&
+               isSegmentClear(r, waypoints.poses[1], path_clearance_)) {
+            waypoints.poses.erase(waypoints.poses.begin());
+        }
+        publishWaypoints(waypoints);
         publishPath(path);
+    }
+
+    // True if every point of the straight line a -> b is at least `clearance` from walls.
+    bool isSegmentClear(const geometry_msgs::msg::Pose2D& a, const geometry_msgs::msg::Pose2D& b,
+                        double clearance) const
+    {
+        const double res = dist_grid_.getResolution();
+        const double ox = dist_grid_.getOrigin().position.x;
+        const double oy = dist_grid_.getOrigin().position.y;
+        const double len = std::hypot(b.x - a.x, b.y - a.y);
+        const int steps = std::max(1, static_cast<int>(std::ceil(len / (res * 0.5))));
+        for (int s = 0; s <= steps; ++s) {
+            const int gx = static_cast<int>((a.x + (b.x - a.x) * s / steps - ox) / res);
+            const int gy = static_cast<int>((a.y + (b.y - a.y) * s / steps - oy) / res);
+            if (!dist_grid_.isCellInGrid(gx, gy) || dist_grid_.getDistance(gx, gy) < clearance) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // True if every segment of path is still at least path_clearance_ from walls
+    // on the current map (same check the planner uses when smoothing).
+    // Only the part of the path still ahead of the robot is checked: with SLAM
+    // drift, a segment the robot already drove past can slip under the clearance,
+    // and replanning for it gave the controller a new path (and a turn) each time.
+    bool isPathFree(const mbot_interfaces::msg::Pose2DArray& path,
+                    const geometry_msgs::msg::Pose2D& robot) const
+    {
+        if (path.poses.empty()) return false;
+        const double res = dist_grid_.getResolution();
+        const double ox = dist_grid_.getOrigin().position.x;
+        const double oy = dist_grid_.getOrigin().position.y;
+
+        // Find the segment the robot is on (closest to it) and the robot's
+        // projection onto it; checking starts there.
+        size_t seg = 0;
+        double best = std::numeric_limits<double>::max();
+        geometry_msgs::msg::Pose2D from = path.poses.front();
+        for (size_t i = 0; i + 1 < path.poses.size(); ++i) {
+            const auto& a = path.poses[i];
+            const auto& b = path.poses[i + 1];
+            const double vx = b.x - a.x, vy = b.y - a.y;
+            const double len2 = vx * vx + vy * vy;
+            const double u = len2 > 0.0
+                ? std::clamp(((robot.x - a.x) * vx + (robot.y - a.y) * vy) / len2, 0.0, 1.0)
+                : 0.0;
+            geometry_msgs::msg::Pose2D p;
+            p.x = a.x + u * vx;
+            p.y = a.y + u * vy;
+            const double d = std::hypot(robot.x - p.x, robot.y - p.y);
+            if (d < best) {
+                best = d;
+                seg = i;
+                from = p;
+            }
+        }
+
+        for (size_t i = seg; i + 1 < path.poses.size(); ++i) {
+            const auto& a = (i == seg) ? from : path.poses[i];
+            const auto& b = path.poses[i + 1];
+            const double len = std::hypot(b.x - a.x, b.y - a.y);
+            const int steps = std::max(1, static_cast<int>(std::ceil(len / (res * 0.5))));
+            for (int s = 0; s <= steps; ++s) {
+                const double x = a.x + (b.x - a.x) * s / steps;
+                const double y = a.y + (b.y - a.y) * s / steps;
+                const int gx = static_cast<int>((x - ox) / res);
+                const int gy = static_cast<int>((y - oy) / res);
+                if (!dist_grid_.isCellInGrid(gx, gy)) {
+                    RCLCPP_INFO(this->get_logger(), "Path ahead leaves the map at (%.2f, %.2f). Replanning.", x, y);
+                    return false;
+                }
+                const double clearance = dist_grid_.getDistance(gx, gy);
+                if (clearance < path_clearance_) {
+                    RCLCPP_INFO(this->get_logger(),
+                                "Path ahead blocked: clearance %.3f m < %.3f m at (%.2f, %.2f). Replanning.",
+                                clearance, path_clearance_, x, y);
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     void publishWaypoints(const mbot_interfaces::msg::Pose2DArray& path)

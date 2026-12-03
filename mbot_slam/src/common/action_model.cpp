@@ -65,10 +65,10 @@ bool ActionModel::processOdometry(const nav_msgs::msg::Odometry& odom)
         return false;
     }
 
-    // Noise scales with motion: std = sqrt(k * |motion|). k1_, k2_ are in action_model.hpp.
+    // Noise scales with motion: std = sqrt(k * |motion|). k1_, k2_, k3_ are in action_model.hpp.
     const double abs_trans = std::abs(trans_);
     rot1_std_  = std::sqrt(k1_ * std::abs(rot1_) + k2_ * abs_trans);
-    trans_std_ = std::sqrt(k1_ * abs_trans + k2_ * (std::abs(rot1_) + std::abs(rot2_)));
+    trans_std_ = std::sqrt(k3_ * abs_trans + k2_ * (std::abs(rot1_) + std::abs(rot2_)));
     rot2_std_  = std::sqrt(k1_ * std::abs(rot2_) + k2_ * abs_trans);
 
     rot1_std_  = std::max(rot1_std_,  kMinStd);

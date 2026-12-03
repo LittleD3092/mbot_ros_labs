@@ -55,14 +55,25 @@ wall: the planner's clearance or the controller's tracking is too tight.
 | `start_x`, `start_y`, `start_theta` | `0, 0, 0` | start pose, in that map's frame |
 | `robot_radius` | `0.10` | collision disc, m |
 | `odom_v_noise`, `odom_w_noise` | `0.02`, `0.02` | relative odometry error |
+| `gyro_bias` | `0.0` | gyro heading (gyrodometry): constant turn-rate offset, rad/s (1σ). Use with a small `odom_w_noise`, e.g. `odom_w_noise:=0.005 gyro_bias:=0.002` |
 | `range_noise` | `0.01` | lidar noise, m (1σ) |
+| `lidar_sweep` | `true` | each ray measured at its own time during the sweep, like the real lidar; `false` = instantaneous scans |
+| `lidar_sweep_time` | `0.0814` | sweep duration, s (measured on the real robot) |
 | `seed` | `-1` | fixed seed = repeatable run |
 | `max_v`, `max_w` | `0.8`, `4.0` | velocity limits |
 
+## Lidar sweep
+
+The real lidar takes about 81 ms per sweep, so while the robot turns, each ray
+is measured from a slightly different heading, and `slam_node` deskews for
+that. The fake lidar does the same: every ray is cast from the true pose at
+its own measurement time, in the real driver's order (`ranges[0]` last). With
+instantaneous scans (`lidar_sweep:=false`), SLAM's deskew bends correct scans
+during turns, its heading drifts by 10-20 degrees, and walls get mapped twice.
+
 ## What it doesn't model
 
-Wheel slip on the real floor, lidar motion distortion (scans are
-instantaneous, `time_increment = 0`), the MBot's real motor response, and
+Wheel slip on the real floor, the MBot's real motor response, and
 anything that isn't in the saved map (people, chair legs). Passing in sim
 means the logic works. It doesn't guarantee the tuning works on the real
 robot.

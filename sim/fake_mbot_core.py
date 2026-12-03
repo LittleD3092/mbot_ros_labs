@@ -93,13 +93,17 @@ class World:
         return out
 
     def cast(self, x, y, angles, range_min, range_max):
-        """Range to the first wall along each world-frame angle; inf if none."""
+        """Range to the first wall along each world-frame angle; inf if none.
+
+        x, y are one origin for all rays, or one origin per ray (same length as
+        angles), e.g. for a lidar that sweeps while the robot moves.
+        """
         angles = np.asarray(angles, dtype=np.float64)
         max_r = min(range_max, self.diag + 0.1)
         step = self.res * 0.5
         d = np.arange(range_min, max_r + step, step)
-        xs = x + np.outer(np.cos(angles), d)
-        ys = y + np.outer(np.sin(angles), d)
+        xs = np.asarray(x, dtype=np.float64)[..., None] + np.outer(np.cos(angles), d)
+        ys = np.asarray(y, dtype=np.float64)[..., None] + np.outer(np.sin(angles), d)
         gx, gy = self.to_cell(xs, ys)
         inb = (gx >= 0) & (gx < self.w) & (gy >= 0) & (gy < self.h)
         hit = np.zeros(xs.shape, dtype=bool)
@@ -130,7 +134,7 @@ class DiffDrive:
     """
 
     def __init__(self, x, y, theta, max_v, max_w, max_accel, max_alpha,
-                 odom_v_noise, odom_w_noise, rng):
+                 odom_v_noise, odom_w_noise, rng, gyro_bias=0.0):
         self.x, self.y, self.theta = x, y, theta          # ground truth (world frame)
         self.ox_, self.oy_, self.oth = 0.0, 0.0, 0.0       # odometry (odom frame, starts at 0)
         self.v = self.w = 0.0                              # actual velocities
@@ -142,6 +146,10 @@ class DiffDrive:
         # Per-run wheel calibration error, like a slightly wrong wheel radius / base width.
         self.v_scale = 1.0 + rng.normal(0.0, odom_v_noise)
         self.w_scale = 1.0 + rng.normal(0.0, odom_w_noise)
+        # Gyro heading (gyrodometry): a gyro's turn-rate scale error is small (set odom_w_noise
+        # low), but it reads a small constant rate even when not turning. gyro_bias is that
+        # rate's 1-sigma [rad/s]; 0 = wheel heading only (and no extra draw, so seeds don't change).
+        self.gyro_bias = rng.normal(0.0, gyro_bias) if gyro_bias > 0.0 else 0.0
         self.bumped = False
         self.odom_v = self.odom_w = 0.0
 
@@ -172,7 +180,7 @@ class DiffDrive:
         # Odometry: what the encoders think happened (wheels spin even when bumped).
         v_meas = self.v if not self.bumped else self.cmd_v
         v_o = v_meas * self.v_scale + self.rng.normal(0.0, self.odom_v_noise * abs(v_meas))
-        w_o = self.w * self.w_scale + self.rng.normal(0.0, self.odom_w_noise * abs(self.w))
+        w_o = self.w * self.w_scale + self.rng.normal(0.0, self.odom_w_noise * abs(self.w)) + self.gyro_bias
         th_mid_o = self.oth + 0.5 * w_o * dt
         self.ox_ += v_o * math.cos(th_mid_o) * dt
         self.oy_ += v_o * math.sin(th_mid_o) * dt

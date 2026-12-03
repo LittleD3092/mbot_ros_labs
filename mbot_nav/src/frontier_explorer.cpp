@@ -13,7 +13,8 @@ std::optional<geometry_msgs::msg::Pose2D> FrontierExplorer::selectGoal(
     int robot_gy = static_cast<int>((robot_pose.y - dist_grid.getOrigin().position.y) / dist_grid.getResolution());
 
     // Detect frontier cells
-    auto raw_frontiers = detectFrontiers(robot_gx, robot_gy, dist_grid);
+    std::vector<geometry_msgs::msg::Point> goal_points;
+    auto raw_frontiers = detectFrontiers(robot_gx, robot_gy, dist_grid, goal_points);
 
     if (raw_frontiers.empty()) {
         RCLCPP_INFO(rclcpp::get_logger("frontier_explorer"), "No frontiers found");
@@ -25,23 +26,38 @@ std::optional<geometry_msgs::msg::Pose2D> FrontierExplorer::selectGoal(
     // Cluster frontiers by distance
     auto clustered = clusterFrontiers(raw_frontiers);
 
-    // Pick the closest frontier cluster
+    // For each cluster, turn its centroid into a goal and keep the closest goal.
     double closest_distance = std::numeric_limits<double>::max();
     geometry_msgs::msg::Point best_frontier;
-
+    geometry_msgs::msg::Point best_goal;
     for (const auto& centroid : clustered) {
-        double dx = centroid.x - robot_pose.x;
-        double dy = centroid.y - robot_pose.y;
-        double distance = std::sqrt(dx * dx + dy * dy);
+        // A centroid can land on a wall or in unknown space.
+        // Use the closest point in the cluster as snapped frontier.
+        size_t snap_idx = 0;
+        double best_snap = std::numeric_limits<double>::max();
+        for (size_t i = 0; i < raw_frontiers.size(); ++i) {
+            const double d = std::hypot(raw_frontiers[i].x - centroid.x,
+                                        raw_frontiers[i].y - centroid.y);
+            if (d < best_snap) {
+                best_snap = d;
+                snap_idx = i;
+            }
+        }
 
-        // Skip if too close to robot
+        // Set the goal as the stepped-back point of the snapped frontier
+        const auto& goal_point = goal_points[snap_idx];
+        const double distance = std::hypot(goal_point.x - robot_pose.x,
+                                           goal_point.y - robot_pose.y);
+
+        // Skip if the goal is too close to the robot
         if (distance < min_frontier_distance) {
             continue;
         }
 
         if (distance < closest_distance) {
             closest_distance = distance;
-            best_frontier = centroid;
+            best_frontier = raw_frontiers[snap_idx];
+            best_goal = goal_point;
         }
     }
 
@@ -51,14 +67,14 @@ std::optional<geometry_msgs::msg::Pose2D> FrontierExplorer::selectGoal(
         return std::nullopt;
     }
 
-    // Calculate heading toward the frontier
-    double dx = best_frontier.x - robot_pose.x;
-    double dy = best_frontier.y - robot_pose.y;
+    // Calculate heading toward the frontier (from the goal, so the robot faces it)
+    double dx = best_frontier.x - best_goal.x;
+    double dy = best_frontier.y - best_goal.y;
     double approach_angle = std::atan2(dy, dx);
 
     geometry_msgs::msg::Pose2D goal;
-    goal.x = best_frontier.x;
-    goal.y = best_frontier.y;
+    goal.x = best_goal.x;
+    goal.y = best_goal.y;
     goal.theta = approach_angle;
 
     return goal;
@@ -66,26 +82,79 @@ std::optional<geometry_msgs::msg::Pose2D> FrontierExplorer::selectGoal(
 
 std::vector<geometry_msgs::msg::Point> FrontierExplorer::detectFrontiers(
     int robot_gx, int robot_gy,
-    const ObstacleDistanceGrid &dist_grid)
+    const ObstacleDistanceGrid &dist_grid,
+    std::vector<geometry_msgs::msg::Point> &goal_points)
 {
-    (void)robot_gx;
-    (void)robot_gy;
-
+    goal_points.clear();
     int width = dist_grid.getWidth();
     int height = dist_grid.getHeight();
     std::vector<geometry_msgs::msg::Point> frontier_points;
 
-    // TODO: How would you define and find frontiers
-    // use isFrontierCell()
-    // Search radius around the robot (in grid cells)
-    const int search_radius = 100;
-    const int y_end = std::min(height, robot_gy + search_radius);
-    const int x_end = std::min(width, robot_gx + search_radius);
+    // Snap the robot's cell to a nearby drivable cell.
+    // If the robot is in a wall, return empty frontier points.
+    if (!snapStartCell(robot_gx, robot_gy, dist_grid)) {
+        return frontier_points;
+    }
 
-    for (int y = std::max(0, robot_gy - search_radius); y < y_end; ++y) {
-        for (int x = std::max(0, robot_gx - search_radius); x < x_end; ++x) {
-            if (isFrontierCell(x, y, dist_grid)) {
-                frontier_points.push_back(gridToWorld(x, y, dist_grid));
+    // Use BFS starting from the robot to find reachable frontier cells.
+    // Filter out cells that are occupied or too close to obstacles.
+    // This ensures gaps in the wall is not treated as a frontier.
+    // visited: keep track of visited cells during BFS
+    std::vector<bool> visited(width * height, false);
+    // q: queue for BFS for next cells to explore
+    std::queue<std::pair<int, int>> q;
+    q.push({robot_gx, robot_gy});
+    visited[robot_gy * width + robot_gx] = true;
+
+    // parent: index of the cell each cell was reached from.
+    // Used to step back from a frontier cell to get a safe goal point.
+    std::vector<int> parent(width * height, -1);
+    parent[robot_gy * width + robot_gx] = robot_gy * width + robot_gx;
+    // step_back_cells: the number of cells to step back from a frontier cell to the safe goal point.
+    const int step_back_cells =
+        static_cast<int>(std::lround(goal_step_back / dist_grid.getResolution()));
+
+    // Directions for 4-connectivity (up, down, left, right)
+    const int dx[4] = {1, -1, 0, 0};
+    const int dy[4] = {0, 0, 1, -1};
+
+    while (!q.empty()) {
+        // Get the next cell from the queue
+        auto [x, y] = q.front();
+        q.pop();
+
+        // Check each of the 4 connected neighbors
+        for (int i = 0; i < 4; ++i) {
+            // nx, ny: neighbor cell
+            const int nx = x + dx[i];
+            const int ny = y + dy[i];
+
+            // Skip if out of bounds or already visited
+            if (!dist_grid.isCellInGrid(nx, ny) || visited[ny * width + nx]) {
+                continue;
+            }
+
+            // Skip if the neighbor cell is occupied or too close to an obstacle
+            if (!isDrivable(nx, ny, dist_grid)) {
+                continue;
+            }
+
+            // Mark this neighbor visited and add it to the queue to explore its neighbors
+            // Also record the parent cell
+            visited[ny * width + nx] = true;
+            parent[ny * width + nx] = y * width + x;
+            q.push({nx, ny});
+
+            // If the neighbor is a frontier cell, add it to the list of frontier points
+            if (isFrontierCell(nx, ny, dist_grid)) {
+                frontier_points.push_back(gridToWorld(nx, ny, dist_grid));
+
+                // Calculate the stepped-back goal for this frontier cell
+                int idx = ny * width + nx;
+                for (int s = 0; s < step_back_cells && parent[idx] != idx; ++s) {
+                    idx = parent[idx];
+                }
+                goal_points.push_back(gridToWorld(idx % width, idx / width, dist_grid));
             }
         }
     }
@@ -148,6 +217,88 @@ std::vector<geometry_msgs::msg::Point> FrontierExplorer::clusterFrontiers(
     return centroids;
 }
 
+bool FrontierExplorer::isGoalReachable(
+    const geometry_msgs::msg::Pose2D &robot_pose,
+    const geometry_msgs::msg::Pose2D &goal,
+    const ObstacleDistanceGrid &dist_grid)
+{
+    const double res = dist_grid.getResolution();
+    const double ox = dist_grid.getOrigin().position.x;
+    const double oy = dist_grid.getOrigin().position.y;
+    int robot_gx = static_cast<int>((robot_pose.x - ox) / res);
+    int robot_gy = static_cast<int>((robot_pose.y - oy) / res);
+    const int goal_gx = static_cast<int>((goal.x - ox) / res);
+    const int goal_gy = static_cast<int>((goal.y - oy) / res);
+
+    if (!snapStartCell(robot_gx, robot_gy, dist_grid) ||
+        !isDrivable(goal_gx, goal_gy, dist_grid)) {
+        return false;
+    }
+
+    // Same BFS as detectFrontiers, stopping as soon as the goal's cell is reached
+    const int width = dist_grid.getWidth();
+    std::vector<bool> visited(width * dist_grid.getHeight(), false);
+    std::queue<std::pair<int, int>> q;
+    q.push({robot_gx, robot_gy});
+    visited[robot_gy * width + robot_gx] = true;
+
+    const int dx[4] = {1, -1, 0, 0};
+    const int dy[4] = {0, 0, 1, -1};
+
+    while (!q.empty()) {
+        auto [x, y] = q.front();
+        q.pop();
+        if (x == goal_gx && y == goal_gy) {
+            return true;
+        }
+        for (int i = 0; i < 4; ++i) {
+            const int nx = x + dx[i];
+            const int ny = y + dy[i];
+            if (!dist_grid.isCellInGrid(nx, ny) || visited[ny * width + nx] ||
+                !isDrivable(nx, ny, dist_grid)) {
+                continue;
+            }
+            visited[ny * width + nx] = true;
+            q.push({nx, ny});
+        }
+    }
+    return false;
+}
+
+bool FrontierExplorer::snapStartCell(int &x, int &y, const ObstacleDistanceGrid &dist_grid)
+{
+    if (isDrivable(x, y, dist_grid)) return true;
+
+    const int r = static_cast<int>(std::ceil(start_snap_radius / dist_grid.getResolution()));
+    int best_x = x, best_y = y;
+    int best_d2 = std::numeric_limits<int>::max();
+    for (int dy = -r; dy <= r; ++dy) {
+        for (int dx = -r; dx <= r; ++dx) {
+            const int d2 = dx * dx + dy * dy;
+            if (d2 > r * r || d2 >= best_d2) continue;
+            if (isDrivable(x + dx, y + dy, dist_grid)) {
+                best_d2 = d2;
+                best_x = x + dx;
+                best_y = y + dy;
+            }
+        }
+    }
+    if (best_d2 == std::numeric_limits<int>::max()) return false;
+    x = best_x;
+    y = best_y;
+    return true;
+}
+
+bool FrontierExplorer::isDrivable(int x, int y, const ObstacleDistanceGrid &dist_grid)
+{
+    if (!dist_grid.isCellInGrid(x, y)) {
+        return false;
+    }
+    const int8_t occ = dist_grid.getOccupancy(x, y);
+    return occ >= 0 && occ < kFreeThreshold &&
+           dist_grid.getDistance(x, y) >= robot_clearance;
+}
+
 bool FrontierExplorer::isFrontierCell(int x, int y, const ObstacleDistanceGrid &dist_grid)
 {
     // Must be in bounds
@@ -155,8 +306,9 @@ bool FrontierExplorer::isFrontierCell(int x, int y, const ObstacleDistanceGrid &
         return false;
     }
 
-    // Must be a free cell (occupancy = 0)
-    if (dist_grid.getOccupancy(x, y) != 0) {
+    // Must be a free cell (occupancy < kFreeThreshold)
+    const int8_t occ = dist_grid.getOccupancy(x, y);
+    if (occ < 0 || occ >= kFreeThreshold) {
         return false;
     }
 

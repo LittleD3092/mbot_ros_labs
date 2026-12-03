@@ -18,9 +18,11 @@ class ParticleFilter
 public:
     // Configuration constants
     static constexpr int NUM_PARTICLES = 600;
-    // Pose estimate = weighted mean of only the best ESTIMATE_TOP_FRACTION of particles,
-    // so low-weight particles don't drag the estimate around (and smear the map).
-    static constexpr double ESTIMATE_TOP_FRACTION = 0.1;
+    // Pose estimate = weighted mean of only the best ESTIMATE_TOP_FRACTION of particles.
+    // 1.0 = all particles (the weights already favour the good ones). Was 0.1: the mean of
+    // only the best 60 jumps from scan to scan, and that jitter gets drawn into the map
+    // (in the sim, 1.0 cut SLAM's drift by about a third).
+    static constexpr double ESTIMATE_TOP_FRACTION = 1.0;
 
     ParticleFilter();
 
