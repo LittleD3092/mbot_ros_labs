@@ -8,12 +8,12 @@
 #include <chrono>
 
 // To switch controllers, change the include and the type of Controller below.
-#include "controllers/rtr_controller.hpp"
-// #include "controllers/pure_pursuit_controller.hpp"
+// #include "controllers/rtr_controller.hpp"
+#include "controllers/pure_pursuit_controller.hpp"
 // #include "controllers/example_controller.hpp"
 
-using Controller = RTRController;
-// using Controller = PurePursuitController;
+// using Controller = RTRController;
+using Controller = PurePursuitController;
 // using Controller = ExampleController;
 
 class ControllerNode : public rclcpp::Node
