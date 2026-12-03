@@ -11,7 +11,8 @@ float AStarPlanner::heuristic(int x1, int y1, int x2, int y2) {
     return std::hypot(x2 - x1, y2 - y1);
 }
 
-bool AStarPlanner::isLineFree(const ObstacleDistanceGrid& dist_grid, float x0, float y0, float x1, float y1)
+bool AStarPlanner::isLineFree(const ObstacleDistanceGrid& dist_grid, float x0, float y0, float x1, float y1,
+                              float clearance)
 {
     const float step = dist_grid.getResolution() * 0.5f;
     const float dx = x1 - x0;
@@ -24,10 +25,41 @@ bool AStarPlanner::isLineFree(const ObstacleDistanceGrid& dist_grid, float x0, f
         float y = y0 + std::sin(angle) * d;
         int grid_x = static_cast<int>((x - dist_grid.getOrigin().position.x) / dist_grid.getResolution());
         int grid_y = static_cast<int>((y - dist_grid.getOrigin().position.y) / dist_grid.getResolution());
-        if (!dist_grid.isCellInGrid(grid_x, grid_y) || dist_grid.getDistance(grid_x, grid_y) < 0.15f) {
+        if (!dist_grid.isCellInGrid(grid_x, grid_y) || dist_grid.getDistance(grid_x, grid_y) < clearance) {
             return false;
         }
     }
+    return true;
+}
+
+bool AStarPlanner::isCellFree(const ObstacleDistanceGrid& dist_grid, int x, int y) const
+{
+    if (!dist_grid.isCellInGrid(x, y)) return false;
+    const int8_t occupancy = dist_grid.getOccupancy(x, y);
+    return occupancy >= 0 && occupancy < 50 && dist_grid.getDistance(x, y) >= min_clearance_;
+}
+
+bool AStarPlanner::snapToFreeCell(const ObstacleDistanceGrid& dist_grid, int& x, int& y) const
+{
+    if (isCellFree(dist_grid, x, y)) return true;
+
+    const int r = static_cast<int>(std::ceil(snap_radius_ / dist_grid.getResolution()));
+    int best_x = x, best_y = y;
+    int best_d2 = std::numeric_limits<int>::max();
+    for (int dy = -r; dy <= r; ++dy) {
+        for (int dx = -r; dx <= r; ++dx) {
+            const int d2 = dx * dx + dy * dy;
+            if (d2 > r * r || d2 >= best_d2) continue;
+            if (isCellFree(dist_grid, x + dx, y + dy)) {
+                best_d2 = d2;
+                best_x = x + dx;
+                best_y = y + dy;
+            }
+        }
+    }
+    if (best_d2 == std::numeric_limits<int>::max()) return false;
+    x = best_x;
+    y = best_y;
     return true;
 }
 
@@ -51,8 +83,10 @@ std::vector<std::pair<int, int>> AStarPlanner::backtraceWaypoints(
 bool AStarPlanner::planPath(const ObstacleDistanceGrid& dist_grid,
                             const geometry_msgs::msg::Pose2D& start,
                             const geometry_msgs::msg::Pose2D& goal,
-                            mbot_interfaces::msg::Pose2DArray& path) {
+                            mbot_interfaces::msg::Pose2DArray& path,
+                            float min_clearance) {
     path.poses.clear();
+    min_clearance_ = min_clearance;
 
     mbot_interfaces::msg::Pose2DArray raw_path;
 
@@ -66,6 +100,18 @@ bool AStarPlanner::planPath(const ObstacleDistanceGrid& dist_grid,
     int start_y = static_cast<int>((start.y - origin_y) / res);
     int goal_x = static_cast<int>((goal.x - origin_x) / res);
     int goal_y = static_cast<int>((goal.y - origin_y) / res);
+
+    // Start from the nearest free cell if the robot is inside the wall band
+    if (!snapToFreeCell(dist_grid, start_x, start_y)) {
+        return false;
+    }
+
+    // Same for the goal: A* can only reach the goal if it can step into its cell.
+    // A goal not picked by the explorer (e.g. the origin when returning home) can
+    // drift into the wall band on SLAM's map.
+    if (!snapToFreeCell(dist_grid, goal_x, goal_y)) {
+        return false;
+    }
 
     std::priority_queue<AStarNode, std::vector<AStarNode>, std::greater<>> open;
     std::unordered_map<int, float> cost_so_far;
@@ -125,7 +171,7 @@ bool AStarPlanner::planPath(const ObstacleDistanceGrid& dist_grid,
 
             // Skip cells too close to obstacles
             float obstacle_dist = dist_grid.getDistance(nx, ny);
-            if (obstacle_dist < 0.15f) {
+            if (obstacle_dist < min_clearance_) {
                 continue;
             }
 
@@ -135,8 +181,8 @@ bool AStarPlanner::planPath(const ObstacleDistanceGrid& dist_grid,
                 int8_t occ2 = dist_grid.getOccupancy(current.x, current.y + offset.y);
                 if (occ1 < 0 || occ1 >= 50 ||
                     occ2 < 0 || occ2 >= 50 ||
-                    dist_grid.getDistance(current.x + offset.x, current.y) < 0.15f ||
-                    dist_grid.getDistance(current.x, current.y + offset.y) < 0.15f) {
+                    dist_grid.getDistance(current.x + offset.x, current.y) < min_clearance_ ||
+                    dist_grid.getDistance(current.x, current.y + offset.y) < min_clearance_) {
                     continue;
                 }
             }
@@ -179,16 +225,28 @@ mbot_interfaces::msg::Pose2DArray AStarPlanner::smoothPath(
     size_t current = 0;
     pruned.poses.push_back(raw_path.poses.front());
 
-    while (current < raw_path.poses.size() - 1) {
-        // Find the farthest waypoint reachable from `current` along a collision-free straight line
+    // Farthest waypoint reachable from `from` along a straight line with this clearance
+    auto farthestVisible = [&](size_t from, float clearance) {
         size_t next = raw_path.poses.size() - 1;
-        while (next > current + 1) {
-            const auto& p1 = raw_path.poses[current];
+        while (next > from + 1) {
+            const auto& p1 = raw_path.poses[from];
             const auto& p2 = raw_path.poses[next];
-            if (isLineFree(dist_grid, p1.x, p1.y, p2.x, p2.y)) {
+            if (isLineFree(dist_grid, p1.x, p1.y, p2.x, p2.y, clearance)) {
                 break;
             }
             --next;
+        }
+        return next;
+    };
+
+    while (current < raw_path.poses.size() - 1) {
+        // Shortcuts pass corners right at the clearance limit. With a few cm of SLAM error
+        // the robot clipped corners there, and small map updates kept pushing the path under
+        // navigation_node's path_clearance_ (replan, often a turn back). So first look for a
+        // shortcut with kCornerMargin to spare; in a narrow passage there may be none.
+        size_t next = farthestVisible(current, min_clearance_ + kCornerMargin);
+        if (next == current + 1) {
+            next = farthestVisible(current, min_clearance_);
         }
 
         geometry_msgs::msg::Pose2D pose = raw_path.poses[next];

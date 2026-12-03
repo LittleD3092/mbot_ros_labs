@@ -6,9 +6,13 @@
 void RTRController::setPlan(const std::vector<geometry_msgs::msg::Pose2D>& waypoints,
                             double current_x, double current_y)
 {
-    if (waypoints.empty()) return;
-
+    // Handle empty waypoints, which means stop the robot and clear the goal queue
     goal_queue_.clear();
+    if (waypoints.empty()) {
+        goal_received_ = false;
+        return;
+    }
+
     for (const auto& p : waypoints) goal_queue_.push_back(p);
 
     // Skip waypoints already within reach
@@ -46,7 +50,13 @@ geometry_msgs::msg::Twist RTRController::computeVelocityCommands(double x, doubl
     double dist_error     = std::sqrt(dx*dx + dy*dy);
     double angle_error  = wrapToPi(target_angle - theta);
 
-    if (dist_error > dist_thresh_ && std::fabs(angle_error) > angle_thresh_) {
+    // Once the position is reached (STATE 3), stay in STATE 3 until this waypoint
+    // is done. Pose jitter of 1-2 cm otherwise crosses dist_thresh_ (3 cm) back and
+    // forth, and STATE 1 turns to face a point ~3 cm away whose direction swings
+    // wildly, so the robot turned left and right on the spot.
+    const bool at_position = dist_error <= dist_thresh_ || previous_state_ == 3;
+
+    if (!at_position && std::fabs(angle_error) > angle_thresh_) {
         // TODO - STATE 1: rotate toward target
         // STATE 1: rotate in place toward the waypoint
         if (previous_state_ != 1) {                 // reset PID on state change
@@ -62,7 +72,7 @@ geometry_msgs::msg::Twist RTRController::computeVelocityCommands(double x, doubl
 
         cmd.angular.z = Kp_ang * angle_error + Ki_ang * ang_error_sum_ + Kd_ang * ang_deriv;
     }
-    else if (dist_error > dist_thresh_) {
+    else if (!at_position) {
         // TODO - STATE 2: drive forward with heading correction
         // STATE 2: drive forward with heading correction
         if (previous_state_ != 2) {                 // reset PID on state change
