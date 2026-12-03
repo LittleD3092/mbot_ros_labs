@@ -36,7 +36,7 @@ def fake_robot(context):
     map_yaml = m if m.endswith('.yaml') else os.path.join(WS_DIR, 'mbot_nav', 'maps', f'{m}.yaml')
     args = ['python3', os.path.join(SIM_DIR, 'fake_mbot.py'), '--ros-args',
             '-p', f'map_yaml:={map_yaml}']
-    for name in ('start_x', 'start_y', 'start_theta', 'seed'):
+    for name in ('start_x', 'start_y', 'start_theta', 'seed', 'odom_v_noise', 'odom_w_noise', 'gyro_bias'):
         args += ['-p', f'{name}:={LaunchConfiguration(name).perform(context)}']
     return [ExecuteProcess(cmd=args, name='fake_mbot', output='screen')]
 
@@ -45,7 +45,9 @@ def generate_launch_description():
     rviz_cfg = os.path.join(WS_DIR, 'mbot_nav', 'rviz', 'path_planning.rviz')
 
     stack = [
-        Node(package='mbot_slam', executable='slam_node', name='slam_node', output='screen'),
+        Node(package='mbot_slam', executable='slam_node', name='slam_node', output='screen',
+             parameters=[{'max_turn_per_scan_for_mapping':
+                          LaunchConfiguration('slam_max_turn_per_scan')}]),
         Node(package='mbot_nav', executable='navigation_node', name='navigation_node',
              output='screen', parameters=[{'pose_source': 'tf'}]),
         Node(package='mbot_nav', executable='controller_node', name='controller_node',
@@ -70,6 +72,14 @@ def generate_launch_description():
         DeclareLaunchArgument('start_y', default_value='0.0'),
         DeclareLaunchArgument('start_theta', default_value='0.0'),
         DeclareLaunchArgument('seed', default_value='-1', description='-1 = random noise each run'),
+        DeclareLaunchArgument('odom_v_noise', default_value='0.02',
+                              description='fake odometry speed error, relative (0 = perfect odometry)'),
+        DeclareLaunchArgument('odom_w_noise', default_value='0.02',
+                              description='fake odometry turn-rate error, relative (0 = perfect odometry)'),
+        DeclareLaunchArgument('gyro_bias', default_value='0.0',
+                              description='fake gyro heading: constant turn-rate offset, rad/s 1-sigma (0 = wheel heading)'),
+        DeclareLaunchArgument('slam_max_turn_per_scan', default_value='0.03',
+                              description="slam_node: don't map scans turning more than this [rad]"),
         DeclareLaunchArgument('explore', default_value='true'),
         DeclareLaunchArgument('explore_delay', default_value='3.0'),
         DeclareLaunchArgument('rviz', default_value='true'),

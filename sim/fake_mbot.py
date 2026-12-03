@@ -30,6 +30,7 @@ Run (from the workspace root, inside the container):
   python3 sim/fake_mbot.py --ros-args -p map_yaml:=mbot_nav/maps/maze2.yaml
 """
 
+import collections
 import math
 import os
 import sys
@@ -45,6 +46,7 @@ except ImportError as e:
              f'Install it with: sudo apt install python3-{e.name}')
 
 import rclpy
+import rclpy.duration
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy, HistoryPolicy
@@ -83,6 +85,7 @@ class FakeMBot(Node):
         self.dropout = p('scan_dropout', 0.03).value             # fraction of rays returned as inf
         odom_v_noise = p('odom_v_noise', 0.02).value             # relative, 1-sigma
         odom_w_noise = p('odom_w_noise', 0.02).value
+        gyro_bias = p('gyro_bias', 0.0).value                    # rad/s, 1-sigma; see DiffDrive
         max_v = p('max_v', 0.8).value
         max_w = p('max_w', 4.0).value
         max_accel = p('max_accel', 1.5).value                    # m/s^2
@@ -93,6 +96,13 @@ class FakeMBot(Node):
         self.scan_every = max(1, round(self.physics_hz / p('scan_rate', 10.0).value))
         seed = p('seed', -1).value
         unknown_is_wall = p('unknown_is_wall', True).value
+        # Real lidar: one sweep takes time, so while the robot moves each ray is measured
+        # from a slightly different pose. slam_node deskews for that, so an instantaneous
+        # scan (lidar_sweep False) gets "corrected" into a distorted one.
+        self.lidar_sweep = p('lidar_sweep', True).value
+        # Sweep duration, measured on the real robot (mbot_rosbags/slam_test /scan:
+        # time_increment 7.546e-5 s x 1079 = 0.0814 s, scans every ~0.098 s).
+        self.sweep_time = p('lidar_sweep_time', 0.0814).value
 
         if not os.path.isabs(map_yaml) and not os.path.exists(map_yaml):
             alt = os.path.join(os.path.dirname(DEFAULT_MAP), map_yaml)
@@ -110,7 +120,7 @@ class FakeMBot(Node):
 
         self.rng = np.random.default_rng(None if seed < 0 else seed)
         self.robot = DiffDrive(sx, sy, sth, max_v, max_w, max_accel, max_alpha,
-                               odom_v_noise, odom_w_noise, self.rng)
+                               odom_v_noise, odom_w_noise, self.rng, gyro_bias)
         self.start = start
 
         n = SCAN_RAYS
@@ -138,6 +148,8 @@ class FakeMBot(Node):
         self.step_count = 0
         self.last_step_wall = time.monotonic()
         self.bump_count = 0
+        # True poses (ROS time s, x, y, theta) over the last scan periods, for the sweep
+        self.pose_hist = collections.deque(maxlen=2 * self.scan_every + 2)
 
         self.publish_static_tf()
         self.publish_world_map()
@@ -173,14 +185,17 @@ class FakeMBot(Node):
                 throttle_duration_sec=1.0)
 
         self.step_count += 1
-        stamp = self.get_clock().now().to_msg()
+        now = self.get_clock().now()
+        stamp = now.to_msg()
+        r = self.robot
+        self.pose_hist.append((now.nanoseconds * 1e-9, r.x, r.y, r.theta))
         do_scan = self.step_count % self.scan_every == 0
         if do_scan or self.step_count % self.odom_every == 0:
             self.publish_odom(stamp)
         if do_scan:
-            # Scan is instantaneous at this stamp (time_increment = 0), so the
-            # odom TF published just above is exactly what slam_node looks up.
-            self.publish_scan(stamp)
+            # The scan ends at this stamp (the sweep started lidar_sweep_time earlier),
+            # so the odom TF published just above is what slam_node looks up for its end.
+            self.publish_scan(now)
             self.publish_truth(stamp)
 
     # --------------------------------------------------------------- outputs
@@ -224,10 +239,31 @@ class FakeMBot(Node):
         o.twist.twist.angular.z = r.odom_w
         self.odom_pub.publish(o)
 
-    def publish_scan(self, stamp):
+    def publish_scan(self, end_time):
         r = self.robot
-        world_angles = r.theta + LIDAR_YAW + self.scan_angles
-        ranges = self.world.cast(r.x, r.y, world_angles, RANGE_MIN, RANGE_MAX)
+        n = SCAN_RAYS
+        period = self.sweep_time if self.lidar_sweep else self.scan_every / self.physics_hz
+        if self.lidar_sweep and len(self.pose_hist) >= 2:
+            # Like the real sllidar driver: ranges[n-1] is measured first and ranges[0]
+            # last (slam_node's kRaysReversedInTime). Cast each ray from the true pose
+            # at its own measurement time.
+            hist = np.array(self.pose_hist)
+            t_end = hist[-1, 0]
+            t_ray = t_end - (np.arange(n) / (n - 1)) * period
+            xs = np.interp(t_ray, hist[:, 0], hist[:, 1])
+            ys = np.interp(t_ray, hist[:, 0], hist[:, 2])
+            ths = np.interp(t_ray, hist[:, 0], np.unwrap(hist[:, 3]))
+            time_increment = float(np.float32(period / (n - 1)))
+        else:
+            xs, ys, ths = r.x, r.y, r.theta
+            time_increment = 0.0
+        # Stamp = time of the first ray. 1 us earlier so slam_node's computed end time
+        # (stamp + time_increment * (n - 1)) never lands after the latest odom TF.
+        start_time = end_time - rclpy.duration.Duration(
+            nanoseconds=int(round((time_increment * (n - 1) + 1e-6) * 1e9)) if time_increment else 0)
+        stamp = start_time.to_msg()
+        world_angles = ths + LIDAR_YAW + self.scan_angles
+        ranges = self.world.cast(xs, ys, world_angles, RANGE_MIN, RANGE_MAX)
         finite = np.isfinite(ranges)
         ranges[finite] += self.rng.normal(0.0, self.range_noise, int(finite.sum()))
         ranges[self.rng.random(len(ranges)) < self.dropout] = np.inf
@@ -239,8 +275,8 @@ class FakeMBot(Node):
         s.angle_min = float(self.angle_min)
         s.angle_max = float(self.angle_max)
         s.angle_increment = float(self.angle_inc)
-        s.time_increment = 0.0
-        s.scan_time = float(self.scan_every / self.physics_hz)
+        s.time_increment = time_increment
+        s.scan_time = float(period)
         s.range_min = RANGE_MIN
         s.range_max = RANGE_MAX
         s.ranges = ranges.astype(np.float32).tolist()

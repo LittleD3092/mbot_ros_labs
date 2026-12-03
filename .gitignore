@@ -4,3 +4,6 @@ log/
 bag/
 .zsh_history
 *.pyc
+mbot_nav/maps/breach_test.yaml
+mbot_nav/maps/breach_test.pgm
+sim_runs/

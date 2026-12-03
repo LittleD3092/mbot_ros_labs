@@ -4,7 +4,7 @@
 # Own DDS domain, local-only discovery and no static peer, so nothing started
 # here can talk to the real robot. Uses the same container name, so
 # `make shell` opens more terminals in it.
-SIM_MAP ?= maze1
+SIM_MAP ?= final_map
 SIM_DOCKER := docker run -it --rm --net=host \
   -e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix --device /dev/dri \
   -e ROS_STATIC_PEERS= -e ROS_DOMAIN_ID=77 -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
