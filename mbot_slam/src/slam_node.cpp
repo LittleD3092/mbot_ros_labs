@@ -31,6 +31,10 @@ public:
       tf_listener_(std::make_shared<tf2_ros::TransformListener>(*tf_buffer_)),
       grid_(10.0, 10.0, 0.02, -5.0, -5.0)
     {
+        // See kMaxTurnPerScanForMapping. A parameter so it can be compared without rebuilding.
+        max_turn_per_scan_for_mapping_ = declare_parameter<double>(
+            "max_turn_per_scan_for_mapping", kMaxTurnPerScanForMapping);
+
         // Particle filter
         particle_filter_ = std::make_unique<ParticleFilter>();
 
@@ -84,7 +88,13 @@ private:
 
     // Don't update the map from a scan if the robot turned more than this between scans [rad].
     // 0.05 rad per scan ~= 0.4 rad/s at the A1's ~7.5 Hz. Raise it if corners stay unmapped.
-    static constexpr double kMaxTurnPerScanForMapping = 0.08;  // was 0.05 before the deskew fix
+    static constexpr double kMaxTurnPerScanForMapping = 0.03;  // was 0.08, and 0.05 before the deskew fix
+    // Note: the lidar runs at ~10 Hz (0.098 s/scan in mbot_rosbags/slam_test), so the
+    // controller's max turn rate (pi/4 rad/s) is ~0.077 rad/scan, and 0.03 maps scans only
+    // below ~0.3 rad/s. With 0.08 every turning scan was mapped; any heading error during
+    // the turn was drawn into the map. In the sim (same recorded runs replayed), 0.03 cut
+    // SLAM's worst position error from ~11.5 to ~9 cm and still mapped 100% of final_map.
+    double max_turn_per_scan_for_mapping_ = kMaxTurnPerScanForMapping;
 
     // Scan callback
 
@@ -158,7 +168,7 @@ private:
             // and those scans smear walls. Localization above still runs on every scan.
             const double turn = std::abs(angleDiff(yawFromQuaternion(est_pose.orientation),
                                                    yawFromQuaternion(prev_est_pose_.orientation)));
-            if (turn < kMaxTurnPerScanForMapping) {
+            if (turn < max_turn_per_scan_for_mapping_) {
                 MovingLaserScan deskewed_scan(*scan, prev_est_pose_, est_pose);
                 updateGrid(deskewed_scan);
             }

@@ -28,8 +28,17 @@ public:
 private:
     nav_msgs::msg::Odometry prev_odom_;
 
-    double k1_{0.005};          // rotational noise coefficient (was 0.015)
-    double k2_{0.002};          // translational noise coefficient (was 0.008)
+    // Noise variance per unit of motion (see processOdometry). Rotation and translation
+    // noise are set separately, because they need very different sizes:
+    // - Heading: scan matching barely tells apart headings within ~1-2 deg, so every bit of
+    //   heading noise added here turns into heading wander, which gets drawn into the map and
+    //   then can't be undone (in the sim: 20-30 cm error by the end of a run, even with
+    //   perfect odometry). So only add enough to cover odometry's turn error: 2e-4 rad^2/rad
+    //   is ~0.22 deg per scan at full turn rate (0.077 rad/scan), enough for a 5% turn error.
+    // - Translation: speed errors of a few % still need room to be corrected, so this stays large.
+    double k1_{0.0002};         // rotation noise from rotation (was 0.005, and 0.015 before)
+    double k2_{0.00001};        // rotation noise from translation, and translation noise from rotation (was 0.002)
+    double k3_{0.005};          // translation noise from translation (was k1_)
     double min_trans_{0.005}; // [m] wait until at least this much motion has accumulated
     double min_rot_ {0.01};    // [rad] wait until at least this much rotation has accumulated
 
