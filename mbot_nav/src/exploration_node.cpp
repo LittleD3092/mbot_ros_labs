@@ -107,6 +107,13 @@ private:
             if (std::sqrt(dx * dx + dy * dy) <= goal_reached_threshold_) {
                 RCLCPP_INFO(this->get_logger(), "Goal reached.");
                 current_goal_.reset();
+            } else if (!is_returning_ &&
+                       !frontier_explorer_.isGoalReachable(robot_pose, *current_goal_, dist_grid_)) {
+                // The map changed (e.g. a wall that was unknown got mapped) and the goal
+                // can no longer be reached. Drop it and pick a new one below.
+                RCLCPP_WARN(this->get_logger(), "Goal (%.2f, %.2f) is no longer reachable. Picking a new one.",
+                            current_goal_->x, current_goal_->y);
+                current_goal_.reset();
             } else {
                 return;  // Still navigating — navigation_node replans on its own timer
             }
