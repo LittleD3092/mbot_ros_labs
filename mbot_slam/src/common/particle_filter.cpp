@@ -7,8 +7,8 @@
 #include <rclcpp/rclcpp.hpp>
 
 // Constructor
-ParticleFilter::ParticleFilter()
-: num_particles_(NUM_PARTICLES),
+ParticleFilter::ParticleFilter(int num_particles)
+: num_particles_(std::max(1, num_particles)),
   action_model_(),
   sensor_model_()
 {

@@ -24,7 +24,7 @@ public:
     // (in the sim, 1.0 cut SLAM's drift by about a third).
     static constexpr double ESTIMATE_TOP_FRACTION = 1.0;
 
-    ParticleFilter();
+    explicit ParticleFilter(int num_particles = NUM_PARTICLES);
 
     // Initialize all particles at 'pose' and set the action model odometry baseline.
     void initialize(const geometry_msgs::msg::Pose& pose, const nav_msgs::msg::Odometry& odom);

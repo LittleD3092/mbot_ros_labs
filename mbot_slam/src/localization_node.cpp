@@ -1,5 +1,8 @@
 #include <rclcpp/rclcpp.hpp>
 
+#include <algorithm>
+#include <chrono>
+
 #include <sensor_msgs/msg/laser_scan.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/point_cloud2_iterator.hpp>
@@ -35,8 +38,12 @@ public:
             RCLCPP_INFO(get_logger(), "TF publishing DISABLED (bag playback mode)");
         }
 
-        // Particle filter
-        particle_filter_ = std::make_unique<ParticleFilter>();
+        // Particle filter (override the count with: --ros-args -p num_particles:=500)
+        this->declare_parameter("num_particles", ParticleFilter::NUM_PARTICLES);
+        const int num_particles = static_cast<int>(this->get_parameter("num_particles").as_int());
+        particle_filter_ = std::make_unique<ParticleFilter>(num_particles);
+        RCLCPP_INFO(get_logger(), "Particle filter using %zu particles",
+                    particle_filter_->particleCloud().particles.size());
 
         // Transform broadcaster for map -> odom
         tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
@@ -93,6 +100,23 @@ private:
     bool have_map_{false};
     bool have_initial_pose_{false};
     bool publish_tf_{true};
+
+    // Particle filter update timing (wall clock, ms), for the checkpoint timing table
+    double update_ms_sum_{0.0};
+    double update_ms_max_{0.0};
+    int    update_count_{0};
+
+    void recordUpdateTime(double ms)
+    {
+        update_ms_sum_ += ms;
+        update_ms_max_ = std::max(update_ms_max_, ms);
+        ++update_count_;
+        RCLCPP_INFO_THROTTLE(
+            get_logger(), *get_clock(), 2000,
+            "PF update (%zu particles): last %.2f ms, avg %.2f ms, max %.2f ms over %d updates",
+            particle_filter_->particleCloud().particles.size(), ms,
+            update_ms_sum_ / update_count_, update_ms_max_, update_count_);
+    }
 
     // Map callback
     void mapCallback(const nav_msgs::msg::OccupancyGrid::SharedPtr msg)
@@ -163,7 +187,10 @@ private:
             return;
         }
 
+        const auto t_start = std::chrono::steady_clock::now();
         const auto est_pose = particle_filter_->update(odom_msg, *scan, map_);
+        recordUpdateTime(std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t_start).count());
 
         publishEstPose(est_pose, scan->header.stamp);
         publishCloud(scan->header.stamp);
