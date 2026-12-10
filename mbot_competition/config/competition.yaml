@@ -1,0 +1,64 @@
+# Coordinates are examples/placeholders. Replace with measured arena coordinates.
+# All positions are in meters in the map frame; yaw is radians.
+mission:
+  map_frame: map
+  base_frame: base_footprint
+  odom_topic: /odom
+  map_topic: /map
+  cmd_vel_topic: /cmd_vel
+  tag_topic: /detections
+  initial_pose_topic: /initialpose
+  navigate_action: /navigate_to_pose
+  max_runtime_sec: 600
+  goal_timeout_sec: 90
+  stop_distance_m: 0.50
+  rotation_speed_rad_s: 0.35
+  rotation_timeout_sec: 35
+  tag_ids: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+
+# Event 1 route must be filled in with the prescribed competition path.
+event1:
+  route:
+    mode: relative
+    movements:
+      - {type: forward, distance: 0.6096}
+      - {type: turn, direction: left, angle: 90}
+      - {type: forward, distance: 0.6096}
+      - {type: turn, direction: right, angle: 90}
+      - {type: forward, distance: 0.6096}
+      - {type: turn, direction: right, angle: 90}
+      - {type: forward, distance: 0.6096}
+      - {type: turn, direction: left, angle: 90}
+      - {type: forward, distance: 0.6096}
+      - {type: turn, direction: left, angle: 90}
+      - {type: forward, distance: 1.2192}
+      - {type: turn, direction: left, angle: 90}
+      - {type: forward, distance: 1.8288}
+      - {type: turn, direction: left, angle: 90}
+      - {type: forward, distance: 1.2192}
+      - {type: turn, direction: left, angle: 90}
+
+# Event 2 patrol positions are populated by tag_mapper or entered manually.
+# Level 2 requires the four unique worksite tags in ascending ID order.
+event2:
+  tag_positions_file: tag_positions.yaml
+  required_patrol_tag_count: 4
+  level3_recovery_tag_ids: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+
+# Event 3: fill these from a surveyed warehouse layout.
+# Each source/destination is a tag ID with a corresponding map pose.
+# Odd IDs mark forklift-accessible sides; even IDs mark non-forklift sides.
+event3:
+  crate_pairs: []
+  # Coordinates are forklift approach poses (not crate centers).
+  # The odd tag IDs are the forklift-accessible sides.
+  # Example only; replace with measured values and verify clearances:
+  # crate_pairs:
+  #   - pair_id: "1-2"
+  #     source_tag_id: 1
+  #     target_tag_id: 1
+  #     source_approach: {x: 1.0, y: 0.5, yaw: 0.0}
+  #     target_approach: {x: 2.0, y: 1.0, yaw: 1.57}
+  forklift:
+    service_name: /forklift/lift
+    lower_service_name: /forklift/lower
