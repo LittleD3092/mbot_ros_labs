@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 
 #include <sensor_msgs/msg/laser_scan.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
@@ -104,7 +105,10 @@ private:
     // Particle filter update timing (wall clock, ms), for the checkpoint timing table
     // Only updates where the filter actually ran count; when the robot is still,
     // update() returns immediately and would drag the average down.
-    double update_ms_sum_{0.0};
+    // Running mean / variance via Welford's algorithm.
+    double update_ms_mean_{0.0};
+    double update_ms_m2_{0.0};
+    double update_ms_min_{0.0};
     double update_ms_max_{0.0};
     int    update_count_{0};
     int    skipped_count_{0};
@@ -115,15 +119,29 @@ private:
             ++skipped_count_;
             return;
         }
-        update_ms_sum_ += ms;
-        update_ms_max_ = std::max(update_ms_max_, ms);
         ++update_count_;
+        const double delta = ms - update_ms_mean_;
+        update_ms_mean_ += delta / update_count_;
+        update_ms_m2_   += delta * (ms - update_ms_mean_);
+        update_ms_min_ = (update_count_ == 1) ? ms : std::min(update_ms_min_, ms);
+        update_ms_max_ = std::max(update_ms_max_, ms);
+
+        // Sample standard deviation (n - 1)
+        const double stddev = (update_count_ > 1)
+            ? std::sqrt(update_ms_m2_ / (update_count_ - 1)) : 0.0;
+
+        // Update rate implied by the average update time (1000 / avg ms): how fast the
+        // filter could run at this particle count if scans arrived that quickly
+        const double avg_rate_hz = (update_ms_mean_ > 0.0) ? 1000.0 / update_ms_mean_ : 0.0;
+
         RCLCPP_INFO_THROTTLE(
             get_logger(), *get_clock(), 2000,
-            "PF update (%zu particles): last %.2f ms, avg %.2f ms, max %.2f ms over %d updates"
-            " (%d skipped, robot not moving)",
+            "PF update (%zu particles): last %.2f ms, avg %.2f ms, std %.2f ms, "
+            "min %.2f ms, max %.2f ms, avg rate %.1f Hz over %d updates "
+            "(%d skipped, robot not moving)",
             particle_filter_->particleCloud().particles.size(), ms,
-            update_ms_sum_ / update_count_, update_ms_max_, update_count_, skipped_count_);
+            update_ms_mean_, stddev, update_ms_min_, update_ms_max_, avg_rate_hz,
+            update_count_, skipped_count_);
     }
 
     // Map callback
