@@ -40,6 +40,8 @@ public:
     const geometry_msgs::msg::Pose&       poseEstimate() const { return pose_estimate_; }
     const nav2_msgs::msg::ParticleCloud&  particleCloud() const { return particle_cloud_; }
     SensorModel&                          sensorModel()        { return sensor_model_; }
+    // True if the last update() ran the filter (robot moved); false if it returned early.
+    bool                                  lastUpdateRan() const { return last_update_ran_; }
 
 private:
     nav2_msgs::msg::ParticleCloud resampleParticles(const nav2_msgs::msg::ParticleCloud& cloud) const;
@@ -52,6 +54,7 @@ private:
     int                           num_particles_;   // number of particles
     nav2_msgs::msg::ParticleCloud particle_cloud_;  // particle cloud with header (frame_id, timestamp) and particles array
     geometry_msgs::msg::Pose      pose_estimate_;   // single best guess
+    bool                          last_update_ran_{false};
 
     ActionModel               action_model_;    // motion model
     SensorModel               sensor_model_;    // laser likelihood

@@ -38,6 +38,7 @@ geometry_msgs::msg::Pose ParticleFilter::update(const nav_msgs::msg::Odometry&  
                                                 const nav_msgs::msg::OccupancyGrid& map)
 {
     bool moved = action_model_.processOdometry(odom);
+    last_update_ran_ = moved;
     if (moved) {
         // only update estimate pose if the robot has moved
         const nav2_msgs::msg::ParticleCloud parent_cloud = particle_cloud_;

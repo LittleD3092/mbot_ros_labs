@@ -102,20 +102,28 @@ private:
     bool publish_tf_{true};
 
     // Particle filter update timing (wall clock, ms), for the checkpoint timing table
+    // Only updates where the filter actually ran count; when the robot is still,
+    // update() returns immediately and would drag the average down.
     double update_ms_sum_{0.0};
     double update_ms_max_{0.0};
     int    update_count_{0};
+    int    skipped_count_{0};
 
     void recordUpdateTime(double ms)
     {
+        if (!particle_filter_->lastUpdateRan()) {
+            ++skipped_count_;
+            return;
+        }
         update_ms_sum_ += ms;
         update_ms_max_ = std::max(update_ms_max_, ms);
         ++update_count_;
         RCLCPP_INFO_THROTTLE(
             get_logger(), *get_clock(), 2000,
-            "PF update (%zu particles): last %.2f ms, avg %.2f ms, max %.2f ms over %d updates",
+            "PF update (%zu particles): last %.2f ms, avg %.2f ms, max %.2f ms over %d updates"
+            " (%d skipped, robot not moving)",
             particle_filter_->particleCloud().particles.size(), ms,
-            update_ms_sum_ / update_count_, update_ms_max_, update_count_);
+            update_ms_sum_ / update_count_, update_ms_max_, update_count_, skipped_count_);
     }
 
     // Map callback
