@@ -12,6 +12,7 @@ mounted backwards (yaw = π). Your `slam_node`, `navigation_node`,
 ```bash
 make sim-explore                 # maze1, RViz, full exploration stack
 make sim-explore SIM_MAP=maze2   # another map from mbot_nav/maps
+make sim-explore SIM_FORK=true   # with the forklift: it can hit walls (BUMP warnings)
 make shell                       # another terminal in the same container
 ```
 

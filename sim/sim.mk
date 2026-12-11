@@ -5,6 +5,7 @@
 # here can talk to the real robot. Uses the same container name, so
 # `make shell` opens more terminals in it.
 SIM_MAP ?= final_map
+SIM_FORK ?= false
 SIM_DOCKER := docker run -it --rm --net=host \
   -e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix --device /dev/dri \
   -e ROS_STATIC_PEERS= -e ROS_DOMAIN_ID=77 -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
@@ -24,7 +25,7 @@ sim: sim-build
 # Everything at once: fake MBot + SLAM + planner + controller + explorer + RViz.
 sim-explore: sim-build
 	xhost +local: >/dev/null
-	$(SIM_DOCKER) --name $(CONTAINER) $(IMAGE) bash -c 'source install/setup.bash && ros2 launch sim/explore_sim.launch.py map:=$(SIM_MAP)'
+	$(SIM_DOCKER) --name $(CONTAINER) $(IMAGE) bash -c 'source install/setup.bash && ros2 launch sim/explore_sim.launch.py map:=$(SIM_MAP) fork:=$(SIM_FORK)'
 
 # Global (initial) localization on random mazes: each trial makes a new maze, starts the fake
 # MBot at a random pose and checks the pose localization_node finds with no '2D Pose Estimate'.

@@ -126,6 +126,29 @@ class World:
         return any(bool(np.any(self.is_blocked(px, py))) for px, py in pts)
 
 
+# Forklift outline (m, robot frame: x forward, y left). Measured on the robot 2026-12-11 with
+# rack v4_3: a bar 8 cm ahead of the centre from y = -10.5 cm (the pinion, on the right) to
+# y = +6.5 cm, and the prongs reaching 16.5 cm. Tip width from Rack v5.stl (68 mm across both
+# prongs; v4_3 is 44 mm); v5 has the same plate and 100 mm prongs. Update after changing parts.
+FORK_BAR_X = 0.08
+FORK_BAR_Y = (-0.105, 0.065)   # (right, left)
+FORK_TIP_WIDTH = 0.068         # centred on the robot's axis
+FORK_REACH = 0.165
+
+
+def _fork_points(step=0.01):
+    """Points on the forklift's outline, every ~step m: the bar and the tip's outline."""
+    bar = [(FORK_BAR_X, y) for y in np.arange(FORK_BAR_Y[0], FORK_BAR_Y[1] + 1e-9, step)]
+    half = FORK_TIP_WIDTH / 2
+    tip_y = np.arange(-half, half + 1e-9, step)
+    tip = [(x, y) for x in np.arange(FORK_BAR_X, FORK_REACH + 1e-9, step) for y in (-half, 0.0, half)]
+    tip += [(FORK_REACH, y) for y in tip_y]
+    return np.array(bar + tip)
+
+
+FORK_POINTS = _fork_points()
+
+
 class DiffDrive:
     """True robot pose plus a separately integrated, noisy odometry pose.
 
@@ -151,11 +174,21 @@ class DiffDrive:
         # rate's 1-sigma [rad/s]; 0 = wheel heading only (and no extra draw, so seeds don't change).
         self.gyro_bias = rng.normal(0.0, gyro_bias) if gyro_bias > 0.0 else 0.0
         self.bumped = False
+        self.bumped_part = None   # 'body' or 'fork'
+        self.fork = False         # set True to also collide with FORK_POINTS
         self.odom_v = self.odom_w = 0.0
 
     def set_cmd(self, v, w):
         self.cmd_v = float(np.clip(v, -self.max_v, self.max_v))
         self.cmd_w = float(np.clip(w, -self.max_w, self.max_w))
+
+    def fork_hits(self, world, x, y, theta):
+        """True if the fork (FORK_POINTS, robot frame) at pose (x, y, theta) touches a wall."""
+        if not self.fork:
+            return False
+        c, s = math.cos(theta), math.sin(theta)
+        fx, fy = FORK_POINTS[:, 0], FORK_POINTS[:, 1]
+        return bool(np.any(world.is_blocked(x + c * fx - s * fy, y + s * fx + c * fy)))
 
     def step(self, dt, world=None, radius=0.0):
         dv = np.clip(self.cmd_v - self.v, -self.max_accel * dt, self.max_accel * dt)
@@ -170,11 +203,19 @@ class DiffDrive:
         nth = wrap(self.theta + self.w * dt)
 
         self.bumped = False
-        if world is not None and radius > 0.0 and world.collides(nx, ny, radius):
-            # Blocked by a wall: rotation still happens, translation does not.
-            self.bumped = True
-            nx, ny = self.x, self.y
-            self.v = 0.0
+        self.bumped_part = None
+        if world is not None and radius > 0.0:
+            body = world.collides(nx, ny, radius)
+            if body or self.fork_hits(world, nx, ny, nth):
+                # Blocked by a wall: translation doesn't happen; rotation only if the fork
+                # can still turn where the robot is.
+                self.bumped = True
+                self.bumped_part = 'body' if body else 'fork'
+                nx, ny = self.x, self.y
+                self.v = 0.0
+                if self.fork_hits(world, nx, ny, nth):
+                    nth = self.theta
+                    self.w = 0.0
         self.x, self.y, self.theta = nx, ny, nth
 
         # Odometry: what the encoders think happened (wheels spin even when bumped).
