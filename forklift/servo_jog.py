@@ -9,6 +9,7 @@ Keys:
   p       print the position
   w / s   +10 / -10 counts (~1 deg), torque on (which way is up depends on the mounting)
   W / S   +50 / -50 counts (~4 deg)
+  + / -   +200 / -200 counts (~18 deg): a bigger gap means a stronger push
   c       go to 2048, the middle of the range (only with the arm detached!)
   q       quit (torque off)
 
@@ -71,14 +72,14 @@ def main():
                 servo.disable_torque()
             elif k == "h":
                 hold()
-            elif k in "wsWS":
-                step = {"w": 10, "s": -10, "W": 50, "S": -50}[k]
+            elif k in "wsWS+-":
+                step = {"w": 10, "s": -10, "W": 50, "S": -50, "+": 200, "-": -200}[k]
                 hold(pos() + step)
-                time.sleep(0.4)
+                time.sleep(0.4 if abs(step) < 200 else 1.5)
             elif k == "c":
                 hold(2048)
                 time.sleep(3.0)   # up to ~180 deg at speed 50 (~69 deg/s)
-            if k in "fhpwsWSc":
+            if k in "fhpwsWS+-c":
                 print(f"Position: {pos()}\r")
     finally:
         servo.disable_torque()
