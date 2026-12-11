@@ -10,6 +10,7 @@ Keys:
   w / s   +10 / -10 counts (~1 deg), torque on (which way is up depends on the mounting)
   W / S   +50 / -50 counts (~4 deg)
   + / -   +200 / -200 counts (~18 deg): a bigger gap means a stronger push
+  u / d   go to UP / DOWN in one move (full push, like a real lift)
   c       go to 2048, the middle of the range (only with the arm detached!)
   q       quit (torque off)
 
@@ -25,6 +26,7 @@ from mbot_servo_library import initialize_GPIO, close_GPIO, GPIOPacketHandler
 from mbot_servo_library.xseries_wrapper import *  # Servo, PortHandler, BAUDRATE
 
 SPEED = 50  # slow while testing (XL330: 1-500)
+UP, DOWN = 3580, 440   # measured: top 3601, pick-up height 434 (lift = larger number)
 
 
 def getch():
@@ -76,10 +78,13 @@ def main():
                 step = {"w": 10, "s": -10, "W": 50, "S": -50, "+": 200, "-": -200}[k]
                 hold(pos() + step)
                 time.sleep(0.4 if abs(step) < 200 else 1.5)
+            elif k in "ud":
+                hold(UP if k == "u" else DOWN)
+                time.sleep(5.0)   # the whole travel at speed 50 takes ~4 s
             elif k == "c":
                 hold(2048)
                 time.sleep(3.0)   # up to ~180 deg at speed 50 (~69 deg/s)
-            if k in "fhpwsWS+-c":
+            if k in "fhpwsWS+-udc":
                 print(f"Position: {pos()}\r")
     finally:
         servo.disable_torque()
