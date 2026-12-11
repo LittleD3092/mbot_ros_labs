@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Find the forklift servo's down and up positions. Run on the MBot (needs mbot_servo_lib).
+
+    python3 servo_jog.py [servo_id]        # default ID 1
+
+Keys:
+  f       free: torque off, move the fork by hand (then press p to read the position)
+  h       hold: torque on, holding where it is now
+  p       print the position
+  w / s   +10 / -10 counts (~1 deg), torque on (which way is up depends on the mounting)
+  W / S   +50 / -50 counts (~4 deg)
+  c       go to 2048, the middle of the range (only with the arm detached!)
+  q       quit (torque off)
+
+Positions are 0-4095 for one turn (11.4 counts per degree). Position mode can't cross from
+4095 to 0, so mount the arm with its whole travel well inside that range (around 2048).
+"""
+import sys
+import time
+import termios
+import tty
+
+from mbot_servo_library import initialize_GPIO, close_GPIO, GPIOPacketHandler
+from mbot_servo_library.xseries_wrapper import *  # Servo, PortHandler, BAUDRATE
+
+SPEED = 50  # slow while testing (XL330: 1-500)
+
+
+def getch():
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        return sys.stdin.read(1)
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
+def main():
+    servo_id = int(sys.argv[1]) if len(sys.argv) > 1 else 1
+    initialize_GPIO()
+    port = PortHandler("/dev/ttyAMA0")
+    port.openPort()
+    port.setBaudRate(BAUDRATE)
+    time.sleep(1)
+    servo = Servo(servo_id, port, GPIOPacketHandler())
+    servo.disable_torque()
+    servo.set_control_mode("position")
+    servo.set_pos_ctl_speed(SPEED)
+
+    def hold(goal=None):
+        # Set the goal before torque on, so it doesn't jump to an old goal.
+        goal = servo.get_position() if goal is None else goal
+        servo.set_position(max(0, min(4095, goal)))
+        servo.enable_torque()
+
+    print(__doc__)
+    print(f"Torque is OFF. Position: {servo.get_position()}")
+    try:
+        while True:
+            k = getch()
+            if k in ("q", "\x03", "\x1b"):
+                break
+            elif k == "f":
+                servo.disable_torque()
+            elif k == "h":
+                hold()
+            elif k in "wsWS":
+                step = {"w": 10, "s": -10, "W": 50, "S": -50}[k]
+                hold(servo.get_position() + step)
+                time.sleep(0.4)
+            elif k == "c":
+                hold(2048)
+                time.sleep(2.0)
+            if k in "fhpwsWSc":
+                print(f"Position: {servo.get_position()}\r")
+    finally:
+        servo.disable_torque()
+        port.closePort()
+        close_GPIO()
+
+
+if __name__ == "__main__":
+    main()
