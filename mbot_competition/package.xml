@@ -1,0 +1,43 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>mbot_competition</name>
+  <version>0.1.0</version>
+  <description>Competition missions for the ROB550 MBot workspace.</description>
+  <maintainer email="maintainer@example.com">MBot Competition Team</maintainer>
+  <license>MIT</license>
+  <buildtool_depend>ament_python</buildtool_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>nav2_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>apriltag_msgs</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+
+  <exec_depend>camera_ros</exec_depend>
+  <exec_depend>image_proc</exec_depend>
+  <exec_depend>apriltag_ros</exec_depend>
+  <exec_depend>image_transport</exec_depend>
+  <exec_depend>image_transport_plugins</exec_depend>
+  <exec_depend>cv_bridge</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>mbot_nav</exec_depend>
+  <exec_depend>mbot_slam</exec_depend>
+
+  <exec_depend>sllidar_ros2</exec_depend>
+  <exec_depend>mbot_description</exec_depend>
+  <exec_depend>robot_state_publisher</exec_depend>
+  <exec_depend>joint_state_publisher</exec_depend>
+  <exec_depend>xacro</exec_depend>
+
+  <exec_depend>foxglove_bridge</exec_depend>
+  <exec_depend>nav2_map_server</exec_depend>
+  <exec_depend>nav2_lifecycle_manager</exec_depend>
+  <export><build_type>ament_python</build_type></export>
+</package>
