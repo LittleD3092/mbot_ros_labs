@@ -49,10 +49,11 @@ def main():
     servo.set_pos_ctl_speed(SPEED)
 
     def hold(goal=None):
-        # Set the goal before torque on, so it doesn't jump to an old goal.
+        # Torque on first, then the goal (as tests/position_control.py does): a goal written
+        # while torque is off was ignored on the real servo (it stayed put after 'c').
         goal = servo.get_position() if goal is None else goal
-        servo.set_position(max(0, min(4095, goal)))
         servo.enable_torque()
+        servo.set_position(max(0, min(4095, goal)))
 
     print(__doc__)
     print(f"Torque is OFF. Position: {servo.get_position()}")
@@ -71,7 +72,7 @@ def main():
                 time.sleep(0.4)
             elif k == "c":
                 hold(2048)
-                time.sleep(2.0)
+                time.sleep(3.0)   # up to ~180 deg at speed 50 (~69 deg/s)
             if k in "fhpwsWSc":
                 print(f"Position: {servo.get_position()}\r")
     finally:
