@@ -47,6 +47,24 @@ Add these in RViz. If SLAM is working, `/map` lines up with `/sim/world_map`.
 If a `BUMP:` warning appears in the fake robot's log, the robot touched a
 wall: the planner's clearance or the controller's tracking is too tight.
 
+## Initial localization on random mazes (Event 2, Level 3)
+
+```bash
+make sim-initial-localization                          # 10 random mazes, summary at the end
+make sim-initial-localization TRIALS=30 SEED=5         # more, and repeatable
+make sim-initial-localization VIEW=1 SEED=5 TRIAL=3    # watch trial 3 of seed 5 in RViz
+```
+
+Each trial makes a new maze with `sim/random_maze.py`: a `world` map the fake
+robot drives in, and a `saved` copy with SLAM-like errors (a few cm of bend,
+thick and broken walls, specks). The robot starts at a random pose, and
+`localization_node -p global_init:=true` must find it on the saved map with no
+2D Pose Estimate. Results per trial: `OK`; `AMBIGUOUS` (no pose because the spot
+looks the same as another place, e.g. in a symmetric maze: the right answer);
+`LOOKALIKE`, `WRONG` or `TIMEOUT` (failures, see the script's docstring).
+It uses its own container and ROS domain, so it can run alongside `make sim`.
+Maps and logs: `sim_runs/initial_localization/<seed>/trial_<n>/`.
+
 ## Parameters (`-p name:=value`)
 
 | Name | Default | |

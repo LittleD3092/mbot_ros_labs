@@ -46,6 +46,16 @@ public:
         RCLCPP_INFO(get_logger(), "Particle filter using %zu particles",
                     particle_filter_->particleCloud().particles.size());
 
+        // Global localization: start without a known pose (competition Event 2, Level 3).
+        // The scan is matched against the whole map; no '2D Pose Estimate' is needed (one still
+        // overrides it). Nothing is published on /estimated_pose, /estimated_path or TF until a
+        // unique pose is found.
+        global_init_ = this->declare_parameter("global_init", false);
+        if (global_init_) {
+            RCLCPP_INFO(get_logger(), "Global localization ENABLED: the start pose will be found "
+                        "from the map.");
+        }
+
         // Transform broadcaster for map -> odom
         tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
 
@@ -101,6 +111,8 @@ private:
     bool have_map_{false};
     bool have_initial_pose_{false};
     bool publish_tf_{true};
+    bool global_init_{false};
+    rclcpp::Time global_start_time_;
 
     // Particle filter update timing (wall clock, ms), for the checkpoint timing table
     // Only updates where the filter actually ran count; when the robot is still,
@@ -187,7 +199,7 @@ private:
     {
         if (!have_map_) return;
 
-        if (!have_initial_pose_) {
+        if (!have_initial_pose_ && !global_init_) {
             if (publish_tf_) {
                 RCLCPP_WARN_THROTTLE(
                     get_logger(), *get_clock(), 3000,
@@ -213,13 +225,38 @@ private:
             return;
         }
 
+        // Start global localization on the first scan with a map and odometry.
+        if (!have_initial_pose_) {
+            if (!particle_filter_->initializeGlobal(map_)) return;
+            have_initial_pose_ = true;
+            global_start_time_ = now();
+        }
+
+        const bool was_global = particle_filter_->isGlobalLocalizing();
         const auto t_start = std::chrono::steady_clock::now();
         const auto est_pose = particle_filter_->update(odom_msg, *scan, map_);
-        recordUpdateTime(std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - t_start).count());
+        const double update_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t_start).count();
+
+        publishCloud(scan->header.stamp);
+
+        if (was_global) {
+            if (particle_filter_->isGlobalLocalizing()) {
+                // Still searching: the estimate is meaningless, so publish nothing that
+                // navigation could act on. Show progress instead.
+                RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 2000,
+                    "Global localization: search %d, %.0f ms per search...",
+                    particle_filter_->globalUpdates(), update_ms);
+                return;
+            }
+            RCLCPP_INFO(get_logger(), "Localized after %.1f s. Publishing pose and TF.",
+                        (now() - global_start_time_).seconds());
+        } else {
+            // Timing statistics only for normal tracking updates.
+            recordUpdateTime(update_ms);
+        }
 
         publishEstPose(est_pose, scan->header.stamp);
-        publishCloud(scan->header.stamp);
         publishEstPath(est_pose, scan->header.stamp);
         publishOdomPath(odom_msg.pose.pose, scan->header.stamp);
 

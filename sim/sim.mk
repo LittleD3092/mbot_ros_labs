@@ -11,7 +11,7 @@ SIM_DOCKER := docker run -it --rm --net=host \
   --user $$(id -u):$$(id -g) -e HOME=/tmp \
   -v $(CURDIR):/ws -w /ws
 
-.PHONY: sim-build sim sim-explore
+.PHONY: sim-build sim sim-explore sim-initial-localization
 
 sim-build: image
 	$(SIM_DOCKER) $(IMAGE) bash -c 'colcon build --packages-up-to mbot_nav mbot_slam'
@@ -25,3 +25,20 @@ sim: sim-build
 sim-explore: sim-build
 	xhost +local: >/dev/null
 	$(SIM_DOCKER) --name $(CONTAINER) $(IMAGE) bash -c 'source install/setup.bash && ros2 launch sim/explore_sim.launch.py map:=$(SIM_MAP)'
+
+# Global (initial) localization on random mazes: each trial makes a new maze, starts the fake
+# MBot at a random pose and checks the pose localization_node finds with no '2D Pose Estimate'.
+#   make sim-initial-localization                     10 random mazes, summary at the end
+#   make sim-initial-localization TRIALS=30 SEED=5    more trials, repeatable mazes
+#   make sim-initial-localization VIEW=1 SEED=5 TRIAL=3  watch trial 3 of seed 5 in RViz (Ctrl-C)
+# Own container and ROS domain (78), so it can run while `make sim` is open.
+# Maps and logs: sim_runs/initial_localization/<seed>/trial_<n>/
+TRIALS ?= 10
+SEED ?=
+VIEW ?=
+TRIAL ?= 1
+sim-initial-localization: sim-build
+	xhost +local: >/dev/null
+	$(subst ROS_DOMAIN_ID=77,ROS_DOMAIN_ID=78,$(SIM_DOCKER)) --name $(CONTAINER)-initloc $(IMAGE) bash -c \
+	  'source install/setup.bash && python3 sim/initial_localization_test.py --trials $(TRIALS) \
+	   $(if $(SEED),--seed $(SEED)) $(if $(VIEW),--view --trial $(TRIAL))'
