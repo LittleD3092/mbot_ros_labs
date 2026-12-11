@@ -1,10 +1,15 @@
+import os
+
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
     IncludeLaunchDescription,
     TimerAction,
+    ExecuteProcess,
+    RegisterEventHandler,
 )
 from launch.conditions import IfCondition
+from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import (
     LaunchConfiguration,
@@ -14,40 +19,32 @@ from launch.substitutions import (
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
-import os
-from launch.actions import ExecuteProcess, RegisterEventHandler
-from launch.event_handlers import OnProcessExit
 
 def generate_launch_description():
-
     config = LaunchConfiguration('config')
     mode = LaunchConfiguration('mode')
     start_foxglove = LaunchConfiguration('start_foxglove')
 
-    bringup = IncludeLaunchDescription(
+    is_accuracy = IfCondition(
+        PythonExpression(["'", mode, "' == 'event1_accuracy'"])
+    )
+
+    hardware = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             PathJoinSubstitution([
-                FindPackageShare('mbot_bringup'),
+                FindPackageShare('mbot_competition'),
                 'launch',
-                'mbot_bringup.launch.py'
+                'hardware.launch.py',
             ])
         )
     )
 
-    # SLAM runs only during the Accuracy Run.
-    slam = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            PathJoinSubstitution([
-                FindPackageShare('mbot_navigation'),
-                'launch',
-                'slam_toolbox_online_async_launch.py'
-            ])
-        ),
-        condition=IfCondition(
-            PythonExpression([
-                "'", mode, "' == 'event1_accuracy'"
-            ])
-        )
+    slam = Node(
+        package='mbot_slam',
+        executable='slam_node',
+        name='slam_node',
+        output='screen',
+        condition=is_accuracy,
     )
 
     mission = Node(
@@ -55,42 +52,34 @@ def generate_launch_description():
         executable='mission_runner',
         name='mbot_competition_mission',
         output='screen',
-        parameters=[
-            {
-                'config': config,
-                'mode': mode
-            }
-        ]
+        parameters=[{
+            'config': config,
+            'mode': mode,
+        }],
     )
-    
-        # Save the SLAM map after the mission runner exits.
+
     map_dir = os.path.join(
         os.path.expanduser('~'),
-        'mbot_ws',
+        'mbot_ros_labs',
         'src',
-        'mbot_navigation',
-        'maps'
+        'mbot_slam',
+        'maps',
     )
-    os.makedirs(map_dir, exist_ok=True)
 
     map_saver = ExecuteProcess(
         cmd=[
             'ros2', 'run', 'nav2_map_server',
             'map_saver_cli',
-            '-f', os.path.join(map_dir, 'competition_map')
+            '-f', os.path.join(map_dir, 'competition_map'),
         ],
         output='screen',
-        condition=IfCondition(
-            PythonExpression([
-                "'", mode, "' == 'event1_accuracy'"
-            ])
-        )
+        condition=is_accuracy,
     )
 
     save_map_after_mission = RegisterEventHandler(
         OnProcessExit(
             target_action=mission,
-            on_exit=[map_saver]
+            on_exit=[map_saver],
         )
     )
 
@@ -99,7 +88,7 @@ def generate_launch_description():
         executable='foxglove_bridge',
         name='foxglove_bridge',
         output='screen',
-        condition=IfCondition(start_foxglove)
+        condition=IfCondition(start_foxglove),
     )
 
     return LaunchDescription([
@@ -108,32 +97,27 @@ def generate_launch_description():
             default_value=PathJoinSubstitution([
                 FindPackageShare('mbot_competition'),
                 'config',
-                'competition.yaml'
+                'competition.yaml',
             ]),
-            description='Competition configuration file'
         ),
-
         DeclareLaunchArgument(
             'mode',
             default_value='event1_accuracy',
-            description='event1_accuracy or event1_speed'
+            description='event1_accuracy or event1_speed',
         ),
-
         DeclareLaunchArgument(
             'start_foxglove',
             default_value='true',
-            description='Start Foxglove bridge'
         ),
 
-        bringup,
+        hardware,
         slam,
 
-        # Give robot bringup and SLAM time to start.
         TimerAction(
             period=8.0,
-            actions=[mission]
+            actions=[mission],
         ),
-        save_map_after_mission,
 
-        foxglove
+        save_map_after_mission,
+        foxglove,
     ])

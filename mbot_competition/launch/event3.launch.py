@@ -5,24 +5,23 @@ from launch.actions import (
     TimerAction,
 )
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
 
 def generate_launch_description():
-
     config = LaunchConfiguration('config')
     map_name = LaunchConfiguration('map_name')
     start_foxglove = LaunchConfiguration('start_foxglove')
 
-    bringup = IncludeLaunchDescription(
+    hardware = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             PathJoinSubstitution([
-                FindPackageShare('mbot_bringup'),
+                FindPackageShare('mbot_competition'),
                 'launch',
-                'mbot_bringup.launch.py'
+                'hardware.launch.py',
             ])
         )
     )
@@ -30,23 +29,22 @@ def generate_launch_description():
     navigation = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             PathJoinSubstitution([
-                FindPackageShare('mbot_navigation'),
+                FindPackageShare('mbot_nav'),
                 'launch',
-                'navigation_launch.py'
+                'navigation.launch.py',
             ])
         ),
         launch_arguments={
-            'map_name': map_name
-        }.items()
+            'map_name': map_name,
+        }.items(),
     )
 
-    # Camera and AprilTag detection for warehouse identification.
-    apriltag = IncludeLaunchDescription(
+    vision = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             PathJoinSubstitution([
-                FindPackageShare('mbot_vision'),
+                FindPackageShare('mbot_competition'),
                 'launch',
-                'apriltag.launch.py'
+                'vision.launch.py',
             ])
         )
     )
@@ -58,8 +56,8 @@ def generate_launch_description():
         output='screen',
         parameters=[
             config,
-            {'mode': 'event3_warehouse'}
-        ]
+            {'mode': 'event3_warehouse'},
+        ],
     )
 
     foxglove = Node(
@@ -67,38 +65,36 @@ def generate_launch_description():
         executable='foxglove_bridge',
         name='foxglove_bridge',
         output='screen',
-        condition=IfCondition(start_foxglove)
+        condition=IfCondition(start_foxglove),
     )
 
     return LaunchDescription([
-
         DeclareLaunchArgument(
             'config',
             default_value=PathJoinSubstitution([
                 FindPackageShare('mbot_competition'),
                 'config',
-                'competition.yaml'
-            ])
+                'competition.yaml',
+            ]),
         ),
-
         DeclareLaunchArgument(
             'map_name',
-            default_value='warehouse_map'
+            default_value='warehouse_map',
+            description='Map name in mbot_nav/maps, without .yaml',
         ),
-
         DeclareLaunchArgument(
             'start_foxglove',
-            default_value='true'
+            default_value='true',
         ),
 
-        bringup,
+        hardware,
         navigation,
-        apriltag,
+        vision,
 
         TimerAction(
             period=20.0,
-            actions=[mission]
+            actions=[mission],
         ),
 
-        foxglove
+        foxglove,
     ])
