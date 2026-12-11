@@ -8,7 +8,7 @@ mission:
   cmd_vel_topic: /cmd_vel
   tag_topic: /detections
   initial_pose_topic: /initialpose
-  navigate_action: /navigate_to_pose
+  goal_topic: /goal_pose           # mbot_nav navigation_node
   max_runtime_sec: 600
   goal_timeout_sec: 90
   stop_distance_m: 0.50

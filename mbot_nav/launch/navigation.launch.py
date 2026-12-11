@@ -3,12 +3,16 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 def generate_launch_description():
     map_name_arg = DeclareLaunchArgument(
         'map_name',
         description='Map file name (without .yaml extension)'
     )
+
+    # true: no start pose given, localization_node finds it by searching the map (Event 2 Level 3)
+    global_init_arg = DeclareLaunchArgument('global_init', default_value='false')
 
     map_file_path = PathJoinSubstitution([
         get_package_share_directory('mbot_nav'),
@@ -37,7 +41,8 @@ def generate_launch_description():
         executable='localization_node',
         name='localization_node',
         output='screen',
-        parameters=[{'publish_tf': True}]
+        parameters=[{'publish_tf': True,
+                     'global_init': ParameterValue(LaunchConfiguration('global_init'), value_type=bool)}]
     )
 
     navigation_node = Node(
@@ -58,6 +63,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         map_name_arg,
+        global_init_arg,
         map_server,
         lifecycle_manager,
         localization_node,

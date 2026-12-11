@@ -64,6 +64,8 @@ def generate_launch_description():
         ),
         launch_arguments={
             'map_name': map_name,
+            # Recovery: unknown start pose, found by the lidar search in localization_node
+            'global_init': PythonExpression(["'true' if '", mode, "' == 'event2_recovery' else 'false'"]),
         }.items(),
         condition=is_patrol_or_recovery,
     )
@@ -90,6 +92,8 @@ def generate_launch_description():
                 'tag_positions_file': tag_positions_file,
             },
         ],
+        # Level 1: mbot_nav's exploration_node explores and returns home by itself
+        condition=is_patrol_or_recovery,
     )
 
     foxglove = Node(

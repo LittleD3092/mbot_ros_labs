@@ -1,20 +1,17 @@
 #!/usr/bin/env python3
-"""Competition mission coordinator using this workspace's Nav2 action interface.
+"""Competition mission coordinator for this workspace's mbot_nav stack.
 
-Run SLAM or localization/Nav2 separately as documented in mbot_navigation.
+Goals go to mbot_nav's navigation_node on /goal_pose (it is not Nav2: no action, no result).
 Event 1 route coordinates and Event 2 tag map must be configured first.
 """
 import math
 import os
 import time
 import yaml
-import numpy as np
 import rclpy
 from rclpy.node import Node
-from rclpy.action import ActionClient
-from geometry_msgs.msg import PoseStamped, Twist, PoseWithCovarianceStamped
+from geometry_msgs.msg import PoseStamped, Twist
 from nav_msgs.msg import Odometry, OccupancyGrid
-from nav2_msgs.action import NavigateToPose
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformListener, TransformException
 from apriltag_msgs.msg import AprilTagDetectionArray
@@ -56,13 +53,16 @@ class CompetitionMission(Node):
         self.map_topic = self.mission.get('map_topic', '/map')
         self.cmd_vel_topic = self.mission.get('cmd_vel_topic', '/cmd_vel')
         self.tag_topic = self.mission.get('tag_topic', '/detections')
-        self.nav_action = self.mission.get('navigate_action', '/navigate_to_pose')
+        self.goal_topic = self.mission.get('goal_topic', '/goal_pose')
         self.max_runtime = float(self.mission.get('max_runtime_sec', 600))
         self.goal_timeout = float(self.mission.get('goal_timeout_sec', 90))
         self.stop_distance = float(self.mission.get('stop_distance_m', 0.50))
         self.rotation_speed = float(self.mission.get('rotation_speed_rad_s', 0.35))
         self.rotation_timeout = float(self.mission.get('rotation_timeout_sec', 35))
-        self.nav = ActionClient(self, NavigateToPose, self.nav_action)
+        self.goal_pub = self.create_publisher(PoseStamped, self.goal_topic, 10)
+        # Goal reached: within these of the goal (exploration_node uses 0.15 m too)
+        self.goal_tolerance = float(self.mission.get('goal_tolerance_m', 0.15))
+        self.yaw_tolerance = float(self.mission.get('goal_yaw_tolerance_rad', 0.2))
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.cmd_pub = self.create_publisher(Twist, self.cmd_vel_topic, 10)
@@ -73,9 +73,6 @@ class CompetitionMission(Node):
         self.create_subscription(Odometry, self.odom_topic, self._odom_cb, 10)
         self.create_subscription(OccupancyGrid, self.map_topic, self._map_cb, 10)
         self.create_subscription(AprilTagDetectionArray, self.tag_topic, self._tags_cb, 10)
-        self.initialpose_pub = self.create_publisher(
-            PoseWithCovarianceStamped,
-            self.mission.get('initial_pose_topic', '/initialpose'), 10)
         self.start_pose = None
         self.started_at = time.monotonic()
         self.get_logger().info(f'Mission mode={self.mode}; waiting for TF/Nav2 as needed')
@@ -125,35 +122,25 @@ class CompetitionMission(Node):
         return True
 
     def _send_goal(self, x, y, yaw):
-        if not self.nav.wait_for_server(timeout_sec=10.0):
-            self.get_logger().error(f'Nav2 action server {self.nav_action} unavailable')
+        # navigation_node plans and controller_node drives; there is no result message,
+        # so wait until the robot is at the goal (position and heading) or time out.
+        if not self._spin_wait(lambda: self.goal_pub.get_subscription_count() > 0, 10,
+                               f'navigation_node on {self.goal_topic}'):
             return False
-        goal = NavigateToPose.Goal()
-        goal.pose = PoseStamped()
-        goal.pose.header.frame_id = self.map_frame
-        goal.pose.header.stamp = self.get_clock().now().to_msg()
-        goal.pose.pose.position.x = float(x)
-        goal.pose.pose.position.y = float(y)
-        goal.pose.pose.orientation = quaternion_from_yaw(float(yaw))
-        send_future = self.nav.send_goal_async(goal)
-        if not self._spin_wait(lambda: send_future.done(), 15, 'Nav2 goal acceptance'):
-            return False
-        handle = send_future.result()
-        if handle is None or not handle.accepted:
-            self.get_logger().error('Nav2 rejected goal')
-            return False
-        result_future = handle.get_result_async()
-        if not self._spin_wait(lambda: result_future.done(), self.goal_timeout,
-                               'Nav2 goal result'):
-            handle.cancel_goal_async()
-            return False
-        result = result_future.result()
-        status = getattr(result, 'status', None)
-        # GoalStatus.STATUS_SUCCEEDED == 4
-        if status != 4:
-            self.get_logger().error(f'Navigation failed with status {status}')
-            return False
-        return True
+        goal = PoseStamped()
+        goal.header.frame_id = self.map_frame
+        goal.header.stamp = self.get_clock().now().to_msg()
+        goal.pose.position.x = float(x)
+        goal.pose.position.y = float(y)
+        goal.pose.orientation = quaternion_from_yaw(float(yaw))
+        self.goal_pub.publish(goal)
+
+        def arrived():
+            p = self._current_pose()
+            return (p is not None and
+                    math.hypot(p['x'] - x, p['y'] - y) <= self.goal_tolerance and
+                    abs(wrap_angle(p['yaw'] - yaw)) <= self.yaw_tolerance)
+        return self._spin_wait(arrived, self.goal_timeout, f'goal ({x:.2f}, {y:.2f})')
 
     def _return_to_start(self):
         if not self.start_pose:
@@ -453,28 +440,14 @@ class CompetitionMission(Node):
         return {int(t['id']): t for t in tags}
 
     def _rotate_360(self):
-        # Closed-loop rotation from measured odometry yaw; never rely on a fixed sleep.
-        if not self._spin_wait(lambda: self.odom is not None, 10, 'odometry'):
+        # Four 90-degree heading goals on the spot: controller_node publishes /cmd_vel all the
+        # time, so publishing it from here would fight it.
+        pose = self._current_pose()
+        if pose is None:
             return False
-        prev = yaw_from_quaternion(self.odom.pose.pose.orientation)
-        accumulated = 0.0
-        deadline = time.monotonic() + self.rotation_timeout
-        msg = Twist()
-        msg.angular.z = abs(self.rotation_speed)
         self.get_logger().info('Performing 360-degree inspection rotation')
-        try:
-            while rclpy.ok() and accumulated < 2.0 * math.pi and time.monotonic() < deadline:
-                msg.angular.z = abs(self.rotation_speed)
-                self.cmd_pub.publish(msg)
-                rclpy.spin_once(self, timeout_sec=0.05)
-                if self.odom is None:
-                    continue
-                yaw = yaw_from_quaternion(self.odom.pose.pose.orientation)
-                accumulated += wrap_angle(yaw - prev)
-                prev = yaw
-            return accumulated >= 2.0 * math.pi * 0.97
-        finally:
-            self.cmd_pub.publish(Twist())
+        return all(self._send_goal(pose['x'], pose['y'], wrap_angle(pose['yaw'] + k * math.pi / 2))
+                   for k in (1, 2, 3, 4))
 
     def _patrol(self):
         tags = self._load_tag_positions()
@@ -503,133 +476,15 @@ class CompetitionMission(Node):
         self._log_pose_error()
         return ok
 
-    def _explore_level1(self):
-        # Reuses this workspace's /map + Nav2 interfaces and performs frontier selection.
-        if not self._capture_start():
-            return False
-        recent = []
-        while rclpy.ok() and time.monotonic() - self.started_at < self.max_runtime:
-            if self.map_msg is None:
-                rclpy.spin_once(self, timeout_sec=0.2)
-                continue
-            pose = self._current_pose()
-            if pose is None:
-                rclpy.spin_once(self, timeout_sec=0.2)
-                continue
-            grid = np.asarray(self.map_msg.data, dtype=np.int16).reshape(
-                self.map_msg.info.height, self.map_msg.info.width)
-            h, w = grid.shape
-            res = self.map_msg.info.resolution
-            ox = self.map_msg.info.origin.position.x
-            oy = self.map_msg.info.origin.position.y
-            gx = int((pose['x'] - ox) / res)
-            gy = int((pose['y'] - oy) / res)
-            candidates = []
-            # Frontier = free cell adjacent to at least one unknown cell.
-            for yy in range(1, h - 1, 2):
-                for xx in range(1, w - 1, 2):
-                    if grid[yy, xx] != 0:
-                        continue
-                    if not np.any(grid[yy-1:yy+2, xx-1:xx+2] == -1):
-                        continue
-                    wx, wy = ox + (xx + 0.5) * res, oy + (yy + 0.5) * res
-                    dist = math.hypot(wx - pose['x'], wy - pose['y'])
-                    if dist < 0.25 or any(math.hypot(wx-rx, wy-ry) < 0.35
-                                           for rx, ry in recent):
-                        continue
-                    # Reject occupied cells in a small clearance neighborhood.
-                    rad = max(1, int(0.12 / res))
-                    if np.any(grid[max(0,yy-rad):min(h,yy+rad+1),
-                                   max(0,xx-rad):min(w,xx+rad+1)] >= 50):
-                        continue
-                    candidates.append((dist, wx, wy))
-            if not candidates:
-                self.get_logger().info('No reachable frontier candidates remain; exploration done')
-                break
-            _, tx, ty = min(candidates)
-            recent.append((tx, ty))
-            recent = recent[-30:]
-            yaw = math.atan2(ty - pose['y'], tx - pose['x'])
-            self.get_logger().info(f'Exploring frontier ({tx:.2f}, {ty:.2f})')
-            if not self._send_goal(tx, ty, yaw):
-                # Failed goals are remembered to avoid retrying forever.
-                continue
-            rclpy.spin_once(self, timeout_sec=0.2)
-        self.get_logger().info('Exploration phase ended; returning to start')
-        ok = self._return_to_start()
-        self._log_pose_error()
-        return ok
-
-    def _estimate_recovery_pose(self, tag_id, tag_pose):
-        """Estimate map->base from saved map tag pose and observed camera->tag pose.
-        Assumes camera and base are approximately planar; camera extrinsic is read from TF.
-        """
-        det = self.latest_detections.get(tag_id)
-        if det is None:
-            return None
-        observed = det.pose
-        camera_frame = observed.header.frame_id
-        try:
-            tf_bc = self.tf_buffer.lookup_transform(
-                self.base_frame, camera_frame, rclpy.time.Time())
-        except TransformException as exc:
-            self.get_logger().warn(f'Camera extrinsic TF unavailable: {exc}')
-            return None
-        # planar transform helper: compose (x,y,yaw)
-        def compose(a, b):
-            ax, ay, ath = a
-            bx, by, bth = b
-            return (ax + math.cos(ath)*bx - math.sin(ath)*by,
-                    ay + math.sin(ath)*bx + math.cos(ath)*by,
-                    wrap_angle(ath + bth))
-        def inverse(a):
-            x, y, th = a
-            return (-math.cos(th)*x - math.sin(th)*y,
-                    math.sin(th)*x - math.cos(th)*y, -th)
-        p = observed.pose.pose
-        cam_tag = (p.position.x, p.position.y, yaw_from_quaternion(p.orientation))
-        t = tf_bc.transform.translation
-        q = tf_bc.transform.rotation
-        base_cam = (t.x, t.y, yaw_from_quaternion(q))
-        map_tag = (float(tag_pose['x']), float(tag_pose['y']),
-                   float(tag_pose.get('yaw', 0.0)))
-        map_base = compose(compose(map_tag, inverse(cam_tag)), inverse(base_cam))
-        return map_base
-
     def _recover_localization(self):
-        tags = self._load_tag_positions()
-        self.get_logger().info('Waiting for a known AprilTag to seed AMCL localization')
-        deadline = time.monotonic() + self.max_runtime
-        while rclpy.ok() and time.monotonic() < deadline:
-            rclpy.spin_once(self, timeout_sec=0.1)
-            for tag_id, tag_pose in tags.items():
-                estimate = self._estimate_recovery_pose(tag_id, tag_pose)
-                if estimate is None:
-                    continue
-                msg = PoseWithCovarianceStamped()
-                msg.header.frame_id = self.map_frame
-                msg.header.stamp = self.get_clock().now().to_msg()
-                msg.pose.pose.position.x = estimate[0]
-                msg.pose.pose.position.y = estimate[1]
-                msg.pose.pose.orientation = quaternion_from_yaw(estimate[2])
-                msg.pose.covariance = [
-                    0.04, 0, 0, 0, 0, 0,
-                    0, 0.04, 0, 0, 0, 0,
-                    0, 0, 0.1, 0, 0, 0,
-                    0, 0, 0, 0.1, 0, 0,
-                    0, 0, 0, 0, 0.1, 0,
-                    0, 0, 0, 0, 0, 0.08]
-                self.initialpose_pub.publish(msg)
-                self.get_logger().info(
-                    f'Published AMCL initial pose from tag {tag_id}: '
-                    f'{estimate[0]:.2f}, {estimate[1]:.2f}, {estimate[2]:.2f}')
-                # Wait for AMCL's map->base transform to become available.
-                if self._spin_wait(lambda: self._current_pose() is not None, 20,
-                                   'AMCL map->base transform'):
-                    return self._patrol()
-            self.get_logger().info('No known tag pose detected yet; scanning continues')
-        self.get_logger().error('Recovery timed out without a usable known AprilTag')
-        return False
+        # localization_node runs with global_init (event2.launch.py): it finds the start pose
+        # by matching the lidar scan against the map, then publishes map->base. Keep still until then.
+        self._load_tag_positions()  # fail now, not after localizing, if the patrol has no tags
+        self.get_logger().info('Waiting for localization_node to find the start pose (lidar search)')
+        if not self._spin_wait(lambda: self._current_pose() is not None, self.max_runtime,
+                               'map->base transform from the lidar search'):
+            return False
+        return self._patrol()
 
     def _call_trigger(self, service_name, timeout=20.0):
         client = self.create_client(Trigger, service_name)
@@ -694,8 +549,6 @@ class CompetitionMission(Node):
     def run(self):
         if self.mode in ('event1_accuracy', 'event1_speed'):
             return self._run_route()
-        if self.mode == 'event2_explore':
-            return self._explore_level1()
         if self.mode == 'event2_patrol':
             return self._patrol()
         if self.mode == 'event2_recovery':
