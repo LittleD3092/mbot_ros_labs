@@ -12,6 +12,7 @@ Keys:
   + / -   +200 / -200 counts (~18 deg): a bigger gap means a stronger push
   u / d   go to UP / DOWN in one move (full push, like a real lift)
   c       go to 2048, the middle of the range (only with the arm detached!)
+  e       show the servo's error status (32 = overload; clear it with tests/reboot.py)
   q       quit (torque off)
 
 Positions are 0-4095 for one turn (11.4 counts per degree). Position mode can't cross from
@@ -72,6 +73,8 @@ def main():
                 break
             elif k == "f":
                 servo.disable_torque()
+            elif k == "e":
+                servo.look_error_info()
             elif k == "h":
                 hold()
             elif k in "wsWS+-":
