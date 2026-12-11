@@ -48,15 +48,20 @@ def main():
     servo.set_control_mode("position")
     servo.set_pos_ctl_speed(SPEED)
 
+    def pos():
+        # With torque off the servo counts whole turns (e.g. -1192 = 2904 - 4096); position
+        # mode only takes 0-4095, so read positions modulo one turn.
+        return servo.get_position() % 4096
+
     def hold(goal=None):
         # Torque on first, then the goal (as tests/position_control.py does): a goal written
         # while torque is off was ignored on the real servo (it stayed put after 'c').
-        goal = servo.get_position() if goal is None else goal
+        goal = pos() if goal is None else goal
         servo.enable_torque()
         servo.set_position(max(0, min(4095, goal)))
 
     print(__doc__)
-    print(f"Torque is OFF. Position: {servo.get_position()}")
+    print(f"Torque is OFF. Position: {pos()}")
     try:
         while True:
             k = getch()
@@ -68,13 +73,13 @@ def main():
                 hold()
             elif k in "wsWS":
                 step = {"w": 10, "s": -10, "W": 50, "S": -50}[k]
-                hold(servo.get_position() + step)
+                hold(pos() + step)
                 time.sleep(0.4)
             elif k == "c":
                 hold(2048)
                 time.sleep(3.0)   # up to ~180 deg at speed 50 (~69 deg/s)
             if k in "fhpwsWSc":
-                print(f"Position: {servo.get_position()}\r")
+                print(f"Position: {pos()}\r")
     finally:
         servo.disable_torque()
         port.closePort()
