@@ -32,6 +32,7 @@ geometry_msgs::msg::Twist PurePursuitController::computeVelocityCommands(double 
             return cmd;
         }
         cmd.angular.z = std::clamp(angular_gain * heading_error, -angular_speed_limit, angular_speed_limit);
+        if (std::fabs(cmd.angular.z) < min_angular_speed) cmd.angular.z = std::copysign(min_angular_speed, heading_error);
         return cmd;
     }
 

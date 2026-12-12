@@ -29,9 +29,12 @@ public:
     double linear_speed        = 0.2;   // m/s — max forward speed, same as RTR (was 0.15)
     // Same turn rate limit as RTR: SLAM was tuned for it (it skips mapping fast-turning scans)
     double angular_speed_limit = M_PI / 4.0;  // rad/s (was 1.0)
-    double goal_threshold      = 0.05;  // meters — position tolerance for final goal
-    double heading_threshold   = 0.1;   // rad   — heading tolerance for final goal
+    double goal_threshold      = 0.015; // meters — position tolerance for final goal (Level 1 return: 200 pts < 3 cm)
+    double heading_threshold   = 0.05;  // rad   — heading tolerance for final goal
     double angular_gain        = 2.0;   // P gain for turning in place (final heading, sharp turns)
+    // Slowest final-heading turn: below about this the real wheels stay in static friction and
+    // the robot never reaches heading_threshold (value from another team; check on our robot).
+    double min_angular_speed   = 0.3;   // rad/s
     // If the lookahead point is more than turn_in_place_angle off the robot's heading (start
     // of a path, a sharp corner, turning around in a dead end), turn in place until it's within
     // drive_again_angle, instead of driving the turn as an arc. In the sim, starting to drive
