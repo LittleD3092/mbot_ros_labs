@@ -222,6 +222,15 @@ This mode starts the competition exploration stack, including:
 
 It uses live LiDAR and odometry. Ensure `/scan`, `/odom`, and the required robot transforms are available.
 
+When `exploration_node` logs `Exploration complete` (back at the start), the launch saves the
+map to `~/mbot_ros_labs/mbot_nav/maps/event2_map.{yaml,pgm}`, overwriting the last one. Levels 2
+and 3 load `event2_map` by default (`map_name:=...` for another). After the first save, run
+`colcon build` once so the new map is installed; with `--symlink-install`, later saves are picked
+up without rebuilding. Event 1's `competition_map` is not touched.
+
+Every run is recorded to `~/mbot_ros_labs/mbot_rosbags/<mode>_<date>_<time>`, as in Event 1
+(see Recorded runs there). Add `record:=false` for scored runs.
+
 ### Level 2: AprilTag Patrol
 
 ```bash

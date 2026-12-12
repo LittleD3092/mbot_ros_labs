@@ -86,7 +86,8 @@ def generate_launch_description():
         name='controller_node',
         output='screen',
         # Speed run: faster limits (speed_linear / speed_angular). Accuracy run: the controller's own.
-        # Sim, event1 arena: 0.4 m/s and 1.6 rad/s did the lap in ~27 s, ending ~2 cm from the start.
+        # Robot: 0.4 m/s and 1.6 rad/s did the lap in 33 s, ending 3-5 cm off; it weaves +-5 cm on
+        # the straights. A longer lookahead (0.25-0.35 m) cut the 2 ft legs' corners and spun in sim.
         parameters=[{
             'use_localization': True,
             'linear_speed': ParameterValue(PythonExpression(
