@@ -121,46 +121,84 @@ If `/scan` is missing, check the LiDAR serial connection and driver output befor
 
 ## 3. Event 1 — Accuracy and Speed
 
-Event 1 uses the competition mission runner. Accuracy mode starts the competition SLAM node and saves a map when the mission finishes. Speed mode runs the route without starting SLAM.
-
-### Accuracy Run
-
-```bash
-ros2 launch mbot_competition event1.launch.py
-```
-
-### Speed Run
+Both runs drive the route on the SLAM map: `slam_node` maps and gives the robot's pose, and
+`controller_node` (pure pursuit) follows it. The mission runner turns the moves in
+`config/competition.yaml` (`event1.route.movements`, the competition drawing: one lap that ends
+at the start) into corner points from the start pose and sends them on `/waypoints`. The last
+point is the start pose with the start heading, so the run ends there. No A* planner: the robot
+drives the given lines. The cones are too short for the lidar and are not in the map; the route
+passes ~0.43 m from them.
 
 ```bash
-ros2 launch mbot_competition event1.launch.py mode:=event1_speed
+ros2 launch mbot_competition event1.launch.py record:=false                     # accuracy run (saves the map)
+ros2 launch mbot_competition event1.launch.py mode:=event1_speed record:=false  # speed run (0.4 m/s, 1.6 rad/s)
+ros2 launch mbot_competition event1.launch.py start_foxglove:=false  # without Foxglove
 ```
 
-### Run Without Foxglove
+`record:=false` skips the bag recording (it costs CPU that SLAM and the controller need); leave
+it out for practice runs you want to record (see Recorded runs).
 
-```bash
-ros2 launch mbot_competition event1.launch.py start_foxglove:=false
-```
+The speed run only raises the controller's top speed (`speed_linear`) and turn rate
+(`speed_angular`); the accuracy run keeps 0.2 m/s and 0.79 rad/s. On the robot (2026-12-11):
+
+| Speed run | Lap time | End |
+|---|---|---|
+| 0.2 m/s, 0.79 rad/s (accuracy speeds) | 52.7 s | |
+| 0.3 m/s, 1.2 rad/s | 40.4 s | |
+| 0.4 m/s, 1.6 rad/s (default) | 37 s | 3–5 cm, weaves (S shape) on the straights |
+
+At 0.4 the robot overshoots corners and weaves: it reacts to a turn command ~0.1 s late, and
+SLAM's pose is a little older still. If 0.4 proves unreliable, fall back to 0.3 / 1.2.
+
+The mission starts 8 s after launch, after the start pose is captured. Keep the robot still
+until it moves. It logs `Event 1 route done: N s after it left the start` (close to how the
+speed run is timed), then `Final pose error: dx, dy, dtheta`
+(SLAM's own estimate, see below) and `MISSION COMPLETE`.
+
+Simulator (fake MBot in the arena from the drawing, `sim/worlds/event1.yaml`): 11 of 11 runs
+ended 0.9–2.4 cm and under 3° from the start, in 49–59 s.
 
 ### Configure the Route
-
 Edit:
-
 ```text
 mbot_competition/config/competition.yaml
 ```
-
 Verify the route, speed, and mission parameters before running.
+
+### Testing the accuracy run on the robot
+
+1. **Place the robot on the start sheet** (circles of 3, 5, 10 and 20 cm, and a guiding line):
+   the robot's centre on the circles' centre, facing along the guiding line (+x, the first leg).
+2. **Run** the accuracy launch. Don't touch the robot until `MISSION COMPLETE` (the last line:
+   the route is done and the robot has stopped; `MISSION INCOMPLETE` means a step failed).
+3. **Read the error off the sheet:** the smallest circle the robot's centre is inside (3 cm is
+   full points), and how far its heading is off the guiding line (15° for full points).
+4. **Compare with the log's `Final pose error`**, which is where SLAM thinks the robot is:
+   - log small, sheet large: SLAM's pose is off (map drift). Look at the map and the scan
+     match, not the controller.
+   - log large too: the controller stopped early (e.g. the wheels stuck in static friction
+     near the goal). See `goal_threshold`, `heading_threshold`, `min_angular_speed` in
+     `mbot_nav/include/controllers/pure_pursuit_controller.hpp`.
+5. Repeat 3–5 times and note both errors and the time.
+
+### Recorded runs
+
+Every run is recorded to `~/mbot_ros_labs/mbot_rosbags/<mode>_<date>_<time>` (`/scan`, `/odom`,
+`/tf`, `/tf_static`, `/imu`, `/cmd_vel`, `/waypoints`), until you Ctrl-C the launch. Stop it
+soon after `MISSION COMPLETE`: a run is ~16 MB per minute. The folders are in `.gitignore`;
+delete old ones now and then. `bag_dir:=<folder>` records elsewhere.
 
 ### Map Output
 
+The accuracy run saves the map to `~/mbot_ros_labs/mbot_nav/maps/competition_map_e1.{yaml,pgm}`
+(with `--free 0.196`, so unknown space doesn't load as free). Rebuild (`colcon build`) before
+another launch uses it by name (`map_name:=competition_map_e1`).
+
 The accuracy launch saves the generated map after the mission. Verify the configured save location in `event1.launch.py`.
-
 For reuse by Event 2 or Event 3, the map must be available in:
-
 ```text
 mbot_nav/maps/
 ```
-
 The map YAML and its associated image file must both be present. The map name used in later launches is the filename without `.yaml`.
 
 ---
@@ -184,15 +222,24 @@ This mode starts the competition exploration stack, including:
 
 It uses live LiDAR and odometry. Ensure `/scan`, `/odom`, and the required robot transforms are available.
 
+When `exploration_node` logs `Exploration complete` (back at the start), the launch saves the
+map to `~/mbot_ros_labs/mbot_nav/maps/competition_map_e2.{yaml,pgm}`, overwriting the last one. Levels 2
+and 3 load `competition_map_e2` by default (`map_name:=...` for another). After the first save, run
+`colcon build` once so the new map is installed; with `--symlink-install`, later saves are picked
+up without rebuilding. Event 1's `competition_map_e1` is not touched.
+
+Every run is recorded to `~/mbot_ros_labs/mbot_rosbags/<mode>_<date>_<time>`, as in Event 1
+(see Recorded runs there). Add `record:=false` for scored runs.
+
 ### Level 2: AprilTag Patrol
 
 ```bash
 ros2 launch mbot_competition event2.launch.py \
   mode:=event2_patrol \
-  map_name:=competition_map
+  map_name:=competition_map_e2
 ```
 
-Replace `competition_map` with the saved map name, without the `.yaml` extension.
+Replace `competition_map_e2` with the saved map name, without the `.yaml` extension.
 
 This mode starts map-based localization and navigation, along with the camera and AprilTag detector.
 
@@ -201,7 +248,7 @@ This mode starts map-based localization and navigation, along with the camera an
 ```bash
 ros2 launch mbot_competition event2.launch.py \
   mode:=event2_recovery \
-  map_name:=competition_map
+  map_name:=competition_map_e2
 ```
 
 This mode uses AprilTag observations to support localization recovery.

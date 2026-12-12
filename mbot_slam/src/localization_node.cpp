@@ -1,5 +1,9 @@
 #include <rclcpp/rclcpp.hpp>
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+
 #include <sensor_msgs/msg/laser_scan.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/point_cloud2_iterator.hpp>
@@ -35,8 +39,22 @@ public:
             RCLCPP_INFO(get_logger(), "TF publishing DISABLED (bag playback mode)");
         }
 
-        // Particle filter
-        particle_filter_ = std::make_unique<ParticleFilter>();
+        // Particle filter (override the count with: --ros-args -p num_particles:=500)
+        this->declare_parameter("num_particles", ParticleFilter::NUM_PARTICLES);
+        const int num_particles = static_cast<int>(this->get_parameter("num_particles").as_int());
+        particle_filter_ = std::make_unique<ParticleFilter>(num_particles);
+        RCLCPP_INFO(get_logger(), "Particle filter using %zu particles",
+                    particle_filter_->particleCloud().particles.size());
+
+        // Global localization: start without a known pose (competition Event 2, Level 3).
+        // The scan is matched against the whole map; no '2D Pose Estimate' is needed (one still
+        // overrides it). Nothing is published on /estimated_pose, /estimated_path or TF until a
+        // unique pose is found.
+        global_init_ = this->declare_parameter("global_init", false);
+        if (global_init_) {
+            RCLCPP_INFO(get_logger(), "Global localization ENABLED: the start pose will be found "
+                        "from the map.");
+        }
 
         // Transform broadcaster for map -> odom
         tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
@@ -93,6 +111,50 @@ private:
     bool have_map_{false};
     bool have_initial_pose_{false};
     bool publish_tf_{true};
+    bool global_init_{false};
+    rclcpp::Time global_start_time_;
+
+    // Particle filter update timing (wall clock, ms), for the checkpoint timing table
+    // Only updates where the filter actually ran count; when the robot is still,
+    // update() returns immediately and would drag the average down.
+    // Running mean / variance via Welford's algorithm.
+    double update_ms_mean_{0.0};
+    double update_ms_m2_{0.0};
+    double update_ms_min_{0.0};
+    double update_ms_max_{0.0};
+    int    update_count_{0};
+    int    skipped_count_{0};
+
+    void recordUpdateTime(double ms)
+    {
+        if (!particle_filter_->lastUpdateRan()) {
+            ++skipped_count_;
+            return;
+        }
+        ++update_count_;
+        const double delta = ms - update_ms_mean_;
+        update_ms_mean_ += delta / update_count_;
+        update_ms_m2_   += delta * (ms - update_ms_mean_);
+        update_ms_min_ = (update_count_ == 1) ? ms : std::min(update_ms_min_, ms);
+        update_ms_max_ = std::max(update_ms_max_, ms);
+
+        // Sample standard deviation (n - 1)
+        const double stddev = (update_count_ > 1)
+            ? std::sqrt(update_ms_m2_ / (update_count_ - 1)) : 0.0;
+
+        // Update rate implied by the average update time (1000 / avg ms): how fast the
+        // filter could run at this particle count if scans arrived that quickly
+        const double avg_rate_hz = (update_ms_mean_ > 0.0) ? 1000.0 / update_ms_mean_ : 0.0;
+
+        RCLCPP_INFO_THROTTLE(
+            get_logger(), *get_clock(), 2000,
+            "PF update (%zu particles): last %.2f ms, avg %.2f ms, std %.2f ms, "
+            "min %.2f ms, max %.2f ms, avg rate %.1f Hz over %d updates "
+            "(%d skipped, robot not moving)",
+            particle_filter_->particleCloud().particles.size(), ms,
+            update_ms_mean_, stddev, update_ms_min_, update_ms_max_, avg_rate_hz,
+            update_count_, skipped_count_);
+    }
 
     // Map callback
     void mapCallback(const nav_msgs::msg::OccupancyGrid::SharedPtr msg)
@@ -137,7 +199,7 @@ private:
     {
         if (!have_map_) return;
 
-        if (!have_initial_pose_) {
+        if (!have_initial_pose_ && !global_init_) {
             if (publish_tf_) {
                 RCLCPP_WARN_THROTTLE(
                     get_logger(), *get_clock(), 3000,
@@ -163,10 +225,38 @@ private:
             return;
         }
 
+        // Start global localization on the first scan with a map and odometry.
+        if (!have_initial_pose_) {
+            if (!particle_filter_->initializeGlobal(map_)) return;
+            have_initial_pose_ = true;
+            global_start_time_ = now();
+        }
+
+        const bool was_global = particle_filter_->isGlobalLocalizing();
+        const auto t_start = std::chrono::steady_clock::now();
         const auto est_pose = particle_filter_->update(odom_msg, *scan, map_);
+        const double update_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t_start).count();
+
+        publishCloud(scan->header.stamp);
+
+        if (was_global) {
+            if (particle_filter_->isGlobalLocalizing()) {
+                // Still searching: the estimate is meaningless, so publish nothing that
+                // navigation could act on. Show progress instead.
+                RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 2000,
+                    "Global localization: search %d, %.0f ms per search...",
+                    particle_filter_->globalUpdates(), update_ms);
+                return;
+            }
+            RCLCPP_INFO(get_logger(), "Localized after %.1f s. Publishing pose and TF.",
+                        (now() - global_start_time_).seconds());
+        } else {
+            // Timing statistics only for normal tracking updates.
+            recordUpdateTime(update_ms);
+        }
 
         publishEstPose(est_pose, scan->header.stamp);
-        publishCloud(scan->header.stamp);
         publishEstPath(est_pose, scan->header.stamp);
         publishOdomPath(odom_msg.pose.pose, scan->header.stamp);
 

@@ -28,6 +28,7 @@ set(COMMON_SRCS
   src/common/particle_filter.cpp
   src/common/mapping.cpp
   src/common/moving_laser_scan.cpp
+  src/common/likelihood_field.cpp
 )
 
 set(DEPS rclcpp sensor_msgs nav_msgs nav2_msgs geometry_msgs tf2 tf2_ros tf2_geometry_msgs)

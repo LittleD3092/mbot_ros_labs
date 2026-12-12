@@ -81,6 +81,7 @@ class FakeMBot(Node):
         map_yaml = p('map_yaml', DEFAULT_MAP).value
         start = (p('start_x', 0.0).value, p('start_y', 0.0).value, p('start_theta', 0.0).value)
         self.radius = p('robot_radius', 0.10).value
+        fork = p('fork', False).value                         # also collide with the forklift (FORK_POINTS)
         self.range_noise = p('range_noise', 0.01).value          # m, 1-sigma
         self.dropout = p('scan_dropout', 0.03).value             # fraction of rays returned as inf
         odom_v_noise = p('odom_v_noise', 0.02).value             # relative, 1-sigma
@@ -121,6 +122,7 @@ class FakeMBot(Node):
         self.rng = np.random.default_rng(None if seed < 0 else seed)
         self.robot = DiffDrive(sx, sy, sth, max_v, max_w, max_accel, max_alpha,
                                odom_v_noise, odom_w_noise, self.rng, gyro_bias)
+        self.robot.fork = fork
         self.start = start
 
         n = SCAN_RAYS
@@ -157,7 +159,8 @@ class FakeMBot(Node):
 
         self.get_logger().info(
             f'Fake MBot up: map {os.path.relpath(map_yaml)}, start ({sx:.2f}, {sy:.2f}, '
-            f'{math.degrees(sth):.0f} deg), radius {self.radius:.2f} m. Listening on /cmd_vel.')
+            f'{math.degrees(sth):.0f} deg), radius {self.radius:.2f} m'
+            f'{" + forklift" if fork else ""}. Listening on /cmd_vel.')
 
     # ---------------------------------------------------------------- inputs
     def on_cmd_vel(self, msg):
@@ -179,7 +182,7 @@ class FakeMBot(Node):
         if self.robot.bumped:
             self.bump_count += 1
             self.get_logger().warn(
-                f'BUMP: robot hit a wall at true pose {self.true_in_start_frame_str()} '
+                f'BUMP: robot ({self.robot.bumped_part}) hit a wall at true pose {self.true_in_start_frame_str()} '
                 f'(total {self.bump_count} physics steps in contact). '
                 f'Planner clearance or controller tracking is too tight.',
                 throttle_duration_sec=1.0)

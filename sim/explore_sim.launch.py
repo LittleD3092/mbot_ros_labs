@@ -36,7 +36,8 @@ def fake_robot(context):
     map_yaml = m if m.endswith('.yaml') else os.path.join(WS_DIR, 'mbot_nav', 'maps', f'{m}.yaml')
     args = ['python3', os.path.join(SIM_DIR, 'fake_mbot.py'), '--ros-args',
             '-p', f'map_yaml:={map_yaml}']
-    for name in ('start_x', 'start_y', 'start_theta', 'seed', 'odom_v_noise', 'odom_w_noise', 'gyro_bias'):
+    for name in ('start_x', 'start_y', 'start_theta', 'seed', 'odom_v_noise', 'odom_w_noise', 'gyro_bias',
+                 'fork'):
         args += ['-p', f'{name}:={LaunchConfiguration(name).perform(context)}']
     return [ExecuteProcess(cmd=args, name='fake_mbot', output='screen')]
 
@@ -80,6 +81,8 @@ def generate_launch_description():
                               description='fake gyro heading: constant turn-rate offset, rad/s 1-sigma (0 = wheel heading)'),
         DeclareLaunchArgument('slam_max_turn_per_scan', default_value='0.03',
                               description="slam_node: don't map scans turning more than this [rad]"),
+        DeclareLaunchArgument('fork', default_value='false',
+                              description='true = the robot also collides with the forklift'),
         DeclareLaunchArgument('explore', default_value='true'),
         DeclareLaunchArgument('explore_delay', default_value='3.0'),
         DeclareLaunchArgument('rviz', default_value='true'),

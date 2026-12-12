@@ -8,12 +8,12 @@
 #include <chrono>
 
 // To switch controllers, change the include and the type of Controller below.
-#include "controllers/rtr_controller.hpp"
-// #include "controllers/pure_pursuit_controller.hpp"
+// #include "controllers/rtr_controller.hpp"
+#include "controllers/pure_pursuit_controller.hpp"
 // #include "controllers/example_controller.hpp"
 
-using Controller = RTRController;
-// using Controller = PurePursuitController;
+// using Controller = RTRController;
+using Controller = PurePursuitController;
 // using Controller = ExampleController;
 
 class ControllerNode : public rclcpp::Node
@@ -23,6 +23,10 @@ public:
     {
         this->declare_parameter<bool>("use_localization", false);
         use_localization_ = this->get_parameter("use_localization").as_bool();
+        // Speed limits; defaults are the controller's own (event1.launch.py raises them for the speed run)
+        controller_.linear_speed = declare_parameter<double>("linear_speed", controller_.linear_speed);
+        controller_.angular_speed_limit =
+            declare_parameter<double>("angular_speed_limit", controller_.angular_speed_limit);
 
         if (use_localization_) {
             RCLCPP_INFO(get_logger(), "Using LOCALIZATION mode (TF map->base_footprint)");

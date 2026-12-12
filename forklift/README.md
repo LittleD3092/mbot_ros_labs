@@ -1,6 +1,8 @@
 # Forklift servo
 
-The forklift is driven by a Dynamixel X-series servo (XL330 or XL430). The Pi talks to it
+The forklift is a rack and pinion: the servo turns a pinion that drives the rack (with the
+fork) up and down a guide rail. 3D-printed parts: "Botlab 3D print" folder on the team's
+Google Drive. The servo is a Dynamixel X-series (XL330 or XL430). The Pi talks to it
 over its UART with the course's `mbot_servo_lib`. The MBot firmware (`mbot_firmware_ros`)
 is not involved: its `SV` slots only power the servo.
 
@@ -81,11 +83,12 @@ Remeasure after any re-mount.
 
 ## Known issues
 
-- **The servo is too weak to lift the fork.** A full lift (`u`) from the bottom stopped
-  at ~1020 (about 53° of the 278° travel) with an overload error. Small steps stop sooner,
-  because the servo pushes in proportion to how far it is from its goal. Needs a mechanical
-  fix before lifting a box: a spring or rubber band helping it up, a lighter or shorter fork,
-  a support taking the side load off the shaft, gearing, or a stronger servo.
+- **The lift stalls (rack v4_3 / guide rail v4_3).** A full lift (`u`) from the bottom stopped
+  at ~1020 (about 53° of the pinion's 278° travel) with an overload error. With a rack and
+  pinion the load on the servo is about the same along the whole travel, so a stall at one
+  point suggests friction or binding there (the rack catching in the guide rail). Rack and
+  guide rail v5 are meant to fix it. Small steps stall sooner, because the servo pushes in
+  proportion to how far it is from its goal.
 - **Overload error** (`Hardware error occurred`, status `32`): the servo turns its torque
   off and ignores commands. Clear it with `python3 ~/mbot_servo_lib/tests/reboot.py` (ID in
   the file) or by unplugging its power; let it cool before trying again. Hold the fork:
