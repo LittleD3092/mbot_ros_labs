@@ -130,17 +130,40 @@ drives the given lines. The cones are too short for the lidar and are not in the
 passes ~0.43 m from them.
 
 ```bash
-ros2 launch mbot_competition event1.launch.py                        # accuracy run (saves the map)
-ros2 launch mbot_competition event1.launch.py mode:=event1_speed     # speed run (same driving for now)
+ros2 launch mbot_competition event1.launch.py record:=false                     # accuracy run (saves the map)
+ros2 launch mbot_competition event1.launch.py mode:=event1_speed record:=false  # speed run (0.4 m/s, 1.6 rad/s)
 ros2 launch mbot_competition event1.launch.py start_foxglove:=false  # without Foxglove
 ```
 
+`record:=false` skips the bag recording (it costs CPU that SLAM and the controller need); leave
+it out for practice runs you want to record (see Recorded runs).
+
+The speed run only raises the controller's top speed (`speed_linear`) and turn rate
+(`speed_angular`); the accuracy run keeps 0.2 m/s and 0.79 rad/s. On the robot (2026-12-11):
+
+| Speed run | Lap time | End |
+|---|---|---|
+| 0.2 m/s, 0.79 rad/s (accuracy speeds) | 52.7 s | |
+| 0.3 m/s, 1.2 rad/s | 40.4 s | |
+| 0.4 m/s, 1.6 rad/s (default) | 37 s | 3–5 cm, weaves (S shape) on the straights |
+
+At 0.4 the robot overshoots corners and weaves: it reacts to a turn command ~0.1 s late, and
+SLAM's pose is a little older still. If 0.4 proves unreliable, fall back to 0.3 / 1.2.
+
 The mission starts 8 s after launch, after the start pose is captured. Keep the robot still
-until it moves. It logs `Event 1 route done in N s`, then `Final pose error: dx, dy, dtheta`
+until it moves. It logs `Event 1 route done: N s after it left the start` (close to how the
+speed run is timed), then `Final pose error: dx, dy, dtheta`
 (SLAM's own estimate, see below) and `MISSION COMPLETE`.
 
 Simulator (fake MBot in the arena from the drawing, `sim/worlds/event1.yaml`): 11 of 11 runs
 ended 0.9–2.4 cm and under 3° from the start, in 49–59 s.
+
+### Configure the Route
+Edit:
+```text
+mbot_competition/config/competition.yaml
+```
+Verify the route, speed, and mission parameters before running.
 
 ### Testing the accuracy run on the robot
 
@@ -158,11 +181,25 @@ ended 0.9–2.4 cm and under 3° from the start, in 49–59 s.
      `mbot_nav/include/controllers/pure_pursuit_controller.hpp`.
 5. Repeat 3–5 times and note both errors and the time.
 
+### Recorded runs
+
+Every run is recorded to `~/mbot_ros_labs/mbot_rosbags/<mode>_<date>_<time>` (`/scan`, `/odom`,
+`/tf`, `/tf_static`, `/imu`, `/cmd_vel`, `/waypoints`), until you Ctrl-C the launch. Stop it
+soon after `MISSION COMPLETE`: a run is ~16 MB per minute. The folders are in `.gitignore`;
+delete old ones now and then. `bag_dir:=<folder>` records elsewhere.
+
 ### Map Output
 
 The accuracy run saves the map to `~/mbot_ros_labs/mbot_nav/maps/competition_map.{yaml,pgm}`
 (with `--free 0.196`, so unknown space doesn't load as free). Rebuild (`colcon build`) before
 another launch uses it by name (`map_name:=competition_map`).
+
+The accuracy launch saves the generated map after the mission. Verify the configured save location in `event1.launch.py`.
+For reuse by Event 2 or Event 3, the map must be available in:
+```text
+mbot_nav/maps/
+```
+The map YAML and its associated image file must both be present. The map name used in later launches is the filename without `.yaml`.
 
 ---
 

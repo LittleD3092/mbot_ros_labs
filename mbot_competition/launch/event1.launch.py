@@ -1,9 +1,12 @@
 import os
+from datetime import datetime
 
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
     IncludeLaunchDescription,
+    LogInfo,
+    OpaqueFunction,
     TimerAction,
     ExecuteProcess,
     RegisterEventHandler,
@@ -19,6 +22,25 @@ from launch.substitutions import (
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
+
+
+def make_bag_recorder(context):
+    """Record the run into <bag_dir>/<mode>_<date_time>, for replaying or analysing it later."""
+    if LaunchConfiguration('record').perform(context).lower() not in ('true', '1', 'yes'):
+        return []
+    bag_dir = os.path.expanduser(LaunchConfiguration('bag_dir').perform(context))
+    os.makedirs(bag_dir, exist_ok=True)
+    out = os.path.join(bag_dir, LaunchConfiguration('mode').perform(context) + '_'
+                       + datetime.now().strftime('%Y-%m-%d_%H-%M-%S'))
+    return [
+        LogInfo(msg=f'Recording to {out}'),
+        ExecuteProcess(
+            cmd=['ros2', 'bag', 'record', '-o', out,
+                 '/scan', '/odom', '/tf', '/tf_static', '/imu', '/cmd_vel', '/waypoints'],
+            name='bag_record',
+            output='screen',
+        ),
+    ]
 
 
 def generate_launch_description():
@@ -138,12 +160,16 @@ def generate_launch_description():
                               description='speed run only: max forward speed (m/s)'),
         DeclareLaunchArgument('speed_angular', default_value='1.6',
                               description='speed run only: max turn rate (rad/s)'),
+        DeclareLaunchArgument('record', default_value='true',
+                              description='record the run to a bag in bag_dir'),
+        DeclareLaunchArgument('bag_dir', default_value='~/mbot_ros_labs/mbot_rosbags'),
         DeclareLaunchArgument(
             'start_foxglove',
             default_value='true',
         ),
 
         hardware,
+        OpaqueFunction(function=make_bag_recorder),
         reset_odom,
         RegisterEventHandler(OnProcessExit(target_action=reset_odom, on_exit=[slam, controller])),
 

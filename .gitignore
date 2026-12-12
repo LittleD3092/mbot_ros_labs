@@ -7,3 +7,5 @@ bag/
 mbot_nav/maps/breach_test.yaml
 mbot_nav/maps/breach_test.pgm
 sim_runs/
+# Event 1 runs recorded by event1.launch.py
+mbot_rosbags/event1_*/
