@@ -11,7 +11,10 @@ import yaml
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import PoseStamped, Twist
-from nav_msgs.msg import Odometry, OccupancyGrid
+from nav_msgs.msg import OccupancyGrid
+from rclpy.qos import QoSProfile, DurabilityPolicy
+from mbot_interfaces.msg import Pose2DArray
+from geometry_msgs.msg import Pose2D
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformListener, TransformException
 from apriltag_msgs.msg import AprilTagDetectionArray
@@ -49,7 +52,6 @@ class CompetitionMission(Node):
         self.mission = self.cfg.get('mission', {})
         self.map_frame = self.mission.get('map_frame', 'map')
         self.base_frame = self.mission.get('base_frame', 'base_footprint')
-        self.odom_topic = self.mission.get('odom_topic', '/odom')
         self.map_topic = self.mission.get('map_topic', '/map')
         self.cmd_vel_topic = self.mission.get('cmd_vel_topic', '/cmd_vel')
         self.tag_topic = self.mission.get('tag_topic', '/detections')
@@ -57,8 +59,6 @@ class CompetitionMission(Node):
         self.max_runtime = float(self.mission.get('max_runtime_sec', 600))
         self.goal_timeout = float(self.mission.get('goal_timeout_sec', 90))
         self.stop_distance = float(self.mission.get('stop_distance_m', 0.50))
-        self.rotation_speed = float(self.mission.get('rotation_speed_rad_s', 0.35))
-        self.rotation_timeout = float(self.mission.get('rotation_timeout_sec', 35))
         self.goal_pub = self.create_publisher(PoseStamped, self.goal_topic, 10)
         # Goal reached: within these of the goal (exploration_node uses 0.15 m too)
         self.goal_tolerance = float(self.mission.get('goal_tolerance_m', 0.15))
@@ -66,20 +66,16 @@ class CompetitionMission(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.cmd_pub = self.create_publisher(Twist, self.cmd_vel_topic, 10)
-        self.odom = None
-        self.odom_received_at = None
         self.map_msg = None
         self.latest_detections = {}
-        self.create_subscription(Odometry, self.odom_topic, self._odom_cb, 10)
+        # Event 1 route straight to controller_node (latched there, like navigation_node's)
+        self.waypoints_pub = self.create_publisher(
+            Pose2DArray, '/waypoints', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.create_subscription(OccupancyGrid, self.map_topic, self._map_cb, 10)
         self.create_subscription(AprilTagDetectionArray, self.tag_topic, self._tags_cb, 10)
         self.start_pose = None
         self.started_at = time.monotonic()
         self.get_logger().info(f'Mission mode={self.mode}; waiting for TF/Nav2 as needed')
-
-    def _odom_cb(self, msg):
-        self.odom = msg
-        self.odom_received_at = time.monotonic()
 
     def _map_cb(self, msg):
         self.map_msg = msg
@@ -158,263 +154,61 @@ class CompetitionMission(Node):
                 abs(math.degrees(wrap_angle(current['yaw'] -
                                             self.start_pose['yaw']))))
         
-    def _stop_robot(self):
-        """Publish several zero-velocity commands to ensure the robot stops."""
-        stop = Twist()
-        for _ in range(3):
-            self.cmd_pub.publish(stop)
-            rclpy.spin_once(self, timeout_sec=0.02)
-
-
-    def _get_odom_pose(self):
-        if self.odom is None:
-            return None
-
-        if (self.odom_received_at is None or
-                time.monotonic() - self.odom_received_at > 1.0):
-            return None
-
-        p = self.odom.pose.pose
-        return {
-            'x': p.position.x,
-            'y': p.position.y,
-            'yaw': yaw_from_quaternion(p.orientation)
-        }
-
-
-    def _drive_forward(self, distance):
-        """Drive a measured distance using odometry and heading correction."""
-        if distance <= 0:
-            self.get_logger().error('Forward distance must be positive')
-            return False
-
-        if not self._spin_wait(
-                lambda: self._get_odom_pose() is not None,
-                10, 'fresh odometry'):
-            return False
-
-        start = self._get_odom_pose()
-        start_x = start['x']
-        start_y = start['y']
-        target_yaw = start['yaw']
-
-        speed_limit = 0.12
-        heading_gain = 1.5
-        heading_limit = 0.45
-        tolerance = 0.025
-
-        timeout = max(15.0, distance / 0.06 * 2.0 + 10.0)
-        deadline = time.monotonic() + timeout
-
-        self.get_logger().info(
-            f'Driving forward {distance:.3f} m')
-
-        try:
-            while rclpy.ok() and time.monotonic() < deadline:
-                rclpy.spin_once(self, timeout_sec=0.05)
-
-                pose = self._get_odom_pose()
-                if pose is None:
-                    self.get_logger().error(
-                        'Odometry lost or stale during forward movement')
-                    return False
-
-                dx = pose['x'] - start_x
-                dy = pose['y'] - start_y
-
-                # Distance traveled along the original heading.
-                progress = (
-                    dx * math.cos(target_yaw) +
-                    dy * math.sin(target_yaw)
-                )
-
-                remaining = distance - progress
-
-                if remaining <= tolerance:
-                    self.get_logger().info(
-                        f'Forward movement complete: {progress:.3f} m')
-                    return True
-
-                heading_error = wrap_angle(target_yaw - pose['yaw'])
-
-                # Reduce speed near the target to limit overshoot.
-                linear_speed = min(speed_limit, max(0.035, remaining * 0.7))
-
-                cmd = Twist()
-                cmd.linear.x = linear_speed
-                cmd.angular.z = max(
-                    -heading_limit,
-                    min(heading_limit, heading_gain * heading_error)
-                )
-
-                self.cmd_pub.publish(cmd)
-
-            self.get_logger().error(
-                f'Forward movement timed out after {distance:.3f} m')
-            return False
-
-        finally:
-            self._stop_robot()
-
-
-    def _turn_relative(self, direction, angle_degrees):
-        """Turn a measured angle using accumulated odometry yaw."""
-        if direction not in ('left', 'right'):
-            self.get_logger().error(
-                f'Invalid turn direction: {direction}')
-            return False
-
-        if angle_degrees <= 0:
-            self.get_logger().error('Turn angle must be positive')
-            return False
-
-        if not self._spin_wait(
-                lambda: self._get_odom_pose() is not None,
-                10, 'fresh odometry'):
-            return False
-
-        start = self._get_odom_pose()
-        previous_yaw = start['yaw']
-
-        direction_sign = 1.0 if direction == 'left' else -1.0
-        target_angle = math.radians(angle_degrees)
-        accumulated = 0.0
-
-        tolerance = math.radians(2.0)
-        base_speed = min(abs(self.rotation_speed), 0.35)
-
-        timeout = max(
-            10.0,
-            angle_degrees / max(math.degrees(base_speed), 1.0) * 2.0 + 5.0
-        )
-        deadline = time.monotonic() + timeout
-
-        self.get_logger().info(
-            f'Turning {direction} {angle_degrees:.1f} degrees')
-
-        try:
-            while rclpy.ok() and time.monotonic() < deadline:
-                rclpy.spin_once(self, timeout_sec=0.05)
-
-                pose = self._get_odom_pose()
-                if pose is None:
-                    self.get_logger().error(
-                        'Odometry lost or stale during turning')
-                    return False
-
-                current_yaw = pose['yaw']
-                yaw_change = wrap_angle(current_yaw - previous_yaw)
-
-                accumulated += direction_sign * yaw_change
-                previous_yaw = current_yaw
-
-                remaining = target_angle - accumulated
-
-                if remaining <= tolerance:
-                    self.get_logger().info(
-                        f'Turn complete: {math.degrees(accumulated):.1f} degrees')
-                    return True
-
-                # Slow down as the target angle approaches.
-                angular_speed = min(
-                    base_speed,
-                    max(0.08, remaining * 1.2)
-                )
-
-                cmd = Twist()
-                cmd.angular.z = direction_sign * angular_speed
-                self.cmd_pub.publish(cmd)
-
-            self.get_logger().error(
-                f'Turn timed out: completed {math.degrees(accumulated):.1f} '
-                f'of {angle_degrees:.1f} degrees')
-            return False
-
-        finally:
-            self._stop_robot()
-
-
-    def _run_relative_route(self, movements):
-        """Execute a sequence of relative forward and turn instructions."""
-        if not movements:
-            self.get_logger().error('Event 1 relative route is empty')
-            return False
-
-        if not self._capture_start():
-            return False
-
-        if not self._spin_wait(
-                lambda: self._get_odom_pose() is not None,
-                10, 'fresh odometry'):
-            return False
-
-        for index, movement in enumerate(movements, 1):
-            movement_type = movement.get('type')
-
-            self.get_logger().info(
-                f'Event 1 movement {index}/{len(movements)}: '
-                f'{movement_type}')
-
-            if movement_type == 'forward':
-                distance = float(movement.get('distance', 0.0))
-                success = self._drive_forward(distance)
-
-            elif movement_type == 'turn':
-                direction = str(movement.get('direction', '')).lower()
-                angle = float(movement.get('angle', 0.0))
-                success = self._turn_relative(direction, angle)
-
-            else:
-                self.get_logger().error(
-                    f'Unknown Event 1 movement type: {movement_type}')
-                return False
-
-            if not success:
-                self.get_logger().error(
-                    f'Event 1 stopped at movement {index}')
-                return False
-
-        self.get_logger().info('Prescribed Event 1 route completed')
-
-        # Preserve the original mission behavior: return to the captured
-        # starting map pose after completing the prescribed route.
-        ok = self._return_to_start()
-        self._log_pose_error()
-        return ok
-
     def _run_route(self):
-        event1 = self.cfg.get('event1', {})
+        """Event 1: drive the prescribed route on the SLAM map and stop at the start pose.
 
-        # New relative movement route.
-        route = event1.get('route', {})
-        movements = route.get('movements', [])
-
-        if movements:
-            return self._run_relative_route(movements)
-
-        # Backward compatibility with the original absolute Nav2 waypoints.
-        waypoints = event1.get('waypoints', [])
-
-        if not waypoints:
-            self.get_logger().error(
-                'No Event 1 route configured. Add event1.route.movements '
-                'or event1.waypoints to competition.yaml.')
+        The moves in event1.route.movements become corner points from the start pose, so an error
+        in one leg doesn't carry into the next. controller_node follows them (pure pursuit on the
+        map->base pose from slam_node); the last point is the start pose with the start heading.
+        """
+        movements = self.cfg.get('event1', {}).get('route', {}).get('movements', [])
+        if not movements:
+            self.get_logger().error('No Event 1 route: add event1.route.movements to competition.yaml')
             return False
-
         if not self._capture_start():
             return False
-
-        for i, wp in enumerate(waypoints, 1):
-            self.get_logger().info(
-                f'Event 1 waypoint {i}/{len(waypoints)}')
-
-            if not self._send_goal(
-                    wp['x'], wp['y'], wp.get('yaw', 0.0)):
+        x, y, yaw = self.start_pose['x'], self.start_pose['y'], self.start_pose['yaw']
+        corners = []
+        for m in movements:
+            if m.get('type') == 'forward':
+                x += float(m['distance']) * math.cos(yaw)
+                y += float(m['distance']) * math.sin(yaw)
+                corners.append(Pose2D(x=x, y=y, theta=yaw))
+            elif m.get('type') == 'turn' and m.get('direction') in ('left', 'right'):
+                sign = 1.0 if m['direction'] == 'left' else -1.0
+                yaw = wrap_angle(yaw + sign * math.radians(float(m['angle'])))
+            else:
+                self.get_logger().error(f'Bad Event 1 movement: {m}')
                 return False
+        if not corners:
+            self.get_logger().error('Event 1 route has no forward moves')
+            return False
+        corners[-1].theta = yaw  # the final heading, after the last turn
+        if not self._spin_wait(lambda: self.waypoints_pub.get_subscription_count() > 0, 10,
+                               'controller_node on /waypoints'):
+            return False
+        self.waypoints_pub.publish(Pose2DArray(poses=corners))
+        end = corners[-1]
+        self.get_logger().info(f'Event 1 route sent: {len(corners)} corners, ending at '
+                               f'({end.x:.2f}, {end.y:.2f}, {math.degrees(end.theta):.0f} deg)')
 
-        ok = self._return_to_start()
+        def arrived():
+            p = self._current_pose()
+            return (p is not None and math.hypot(p['x'] - end.x, p['y'] - end.y) <= self.goal_tolerance
+                    and abs(wrap_angle(p['yaw'] - end.theta)) <= self.yaw_tolerance)
+        # The route ends where it starts: count arrival only after the robot has left
+        if not self._spin_wait(lambda: not arrived(), 10, 'the robot leaving the start'):
+            return False
+        if not self._spin_wait(arrived, self.max_runtime, 'the end of the route'):
+            return False
+        # shortcut: arrived() is looser than the controller's own stop (1.5 cm, 0.05 rad), so give
+        # it a moment to finish; listen for the controller being idle if this proves too short.
+        end_wait = time.monotonic() + 3.0
+        while time.monotonic() < end_wait:
+            rclpy.spin_once(self, timeout_sec=0.1)
+        self.get_logger().info(f'Event 1 route done in {time.monotonic() - self.started_at:.1f} s')
         self._log_pose_error()
-        return ok
+        return True
 
     def _log_pose_error(self):
         err = self._pose_error()

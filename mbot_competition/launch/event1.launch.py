@@ -44,7 +44,15 @@ def generate_launch_description():
         executable='slam_node',
         name='slam_node',
         output='screen',
-        condition=is_accuracy,
+    )
+
+    # Follows the route the mission runner sends on /waypoints, using slam_node's map pose
+    controller = Node(
+        package='mbot_nav',
+        executable='controller_node',
+        name='controller_node',
+        output='screen',
+        parameters=[{'use_localization': True}],
     )
 
     mission = Node(
@@ -61,8 +69,7 @@ def generate_launch_description():
     map_dir = os.path.join(
         os.path.expanduser('~'),
         'mbot_ros_labs',
-        'src',
-        'mbot_slam',
+        'mbot_nav',
         'maps',
     )
 
@@ -71,6 +78,7 @@ def generate_launch_description():
             'ros2', 'run', 'nav2_map_server',
             'map_saver_cli',
             '-f', os.path.join(map_dir, 'competition_map'),
+            '--free', '0.196',  # default 0.25 loads unknown space (205) as free
         ],
         output='screen',
         condition=is_accuracy,
@@ -112,6 +120,7 @@ def generate_launch_description():
 
         hardware,
         slam,
+        controller,
 
         TimerAction(
             period=8.0,

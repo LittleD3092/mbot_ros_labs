@@ -3,20 +3,17 @@
 mission:
   map_frame: map
   base_frame: base_footprint
-  odom_topic: /odom
   map_topic: /map
   cmd_vel_topic: /cmd_vel
   tag_topic: /detections
-  initial_pose_topic: /initialpose
   goal_topic: /goal_pose           # mbot_nav navigation_node
   max_runtime_sec: 600
   goal_timeout_sec: 90
   stop_distance_m: 0.50
-  rotation_speed_rad_s: 0.35
-  rotation_timeout_sec: 35
   tag_ids: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
-# Event 1 route must be filled in with the prescribed competition path.
+# Event 1 route, as in the competition drawing (one lap, ends at the start). Driven on the SLAM
+# map: the moves become corner points from the start pose (mission_runner._run_route).
 event1:
   route:
     mode: relative
