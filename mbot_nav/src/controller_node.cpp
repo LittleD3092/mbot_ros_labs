@@ -23,6 +23,10 @@ public:
     {
         this->declare_parameter<bool>("use_localization", false);
         use_localization_ = this->get_parameter("use_localization").as_bool();
+        // Speed limits; defaults are the controller's own (event1.launch.py raises them for the speed run)
+        controller_.linear_speed = declare_parameter<double>("linear_speed", controller_.linear_speed);
+        controller_.angular_speed_limit =
+            declare_parameter<double>("angular_speed_limit", controller_.angular_speed_limit);
 
         if (use_localization_) {
             RCLCPP_INFO(get_logger(), "Using LOCALIZATION mode (TF map->base_footprint)");

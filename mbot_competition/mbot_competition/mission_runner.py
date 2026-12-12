@@ -199,14 +199,17 @@ class CompetitionMission(Node):
         # The route ends where it starts: count arrival only after the robot has left
         if not self._spin_wait(lambda: not arrived(), 10, 'the robot leaving the start'):
             return False
+        moving_since = time.monotonic()  # ~ when the robot starts moving (15 cm out): how the speed run is timed
         if not self._spin_wait(arrived, self.max_runtime, 'the end of the route'):
             return False
+        arrived_at = time.monotonic()
         # shortcut: arrived() is looser than the controller's own stop (1.5 cm, 0.05 rad), so give
         # it a moment to finish; listen for the controller being idle if this proves too short.
         end_wait = time.monotonic() + 3.0
         while time.monotonic() < end_wait:
             rclpy.spin_once(self, timeout_sec=0.1)
-        self.get_logger().info(f'Event 1 route done in {time.monotonic() - self.started_at:.1f} s')
+        self.get_logger().info(f'Event 1 route done: {arrived_at - moving_since:.1f} s after it left the start '
+                               f'({arrived_at - self.started_at:.1f} s after the mission started)')
         self._log_pose_error()
         return True
 

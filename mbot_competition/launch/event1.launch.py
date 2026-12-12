@@ -17,6 +17,7 @@ from launch.substitutions import (
     PythonExpression,
 )
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 
@@ -62,7 +63,17 @@ def generate_launch_description():
         executable='controller_node',
         name='controller_node',
         output='screen',
-        parameters=[{'use_localization': True}],
+        # Speed run: faster limits (speed_linear / speed_angular). Accuracy run: the controller's own.
+        # Sim, event1 arena: 0.4 m/s and 1.6 rad/s did the lap in ~27 s, ending ~2 cm from the start.
+        parameters=[{
+            'use_localization': True,
+            'linear_speed': ParameterValue(PythonExpression(
+                ["'", LaunchConfiguration('speed_linear'), "' if '", mode, "' == 'event1_speed' else '0.2'"]),
+                value_type=float),
+            'angular_speed_limit': ParameterValue(PythonExpression(
+                ["'", LaunchConfiguration('speed_angular'), "' if '", mode, "' == 'event1_speed' else '0.7854'"]),
+                value_type=float),
+        }],
     )
 
     mission = Node(
@@ -123,6 +134,10 @@ def generate_launch_description():
             default_value='event1_accuracy',
             description='event1_accuracy or event1_speed',
         ),
+        DeclareLaunchArgument('speed_linear', default_value='0.4',
+                              description='speed run only: max forward speed (m/s)'),
+        DeclareLaunchArgument('speed_angular', default_value='1.6',
+                              description='speed run only: max turn rate (rad/s)'),
         DeclareLaunchArgument(
             'start_foxglove',
             default_value='true',
