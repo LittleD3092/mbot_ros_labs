@@ -39,6 +39,16 @@ def generate_launch_description():
         )
     )
 
+    # Reset odometry first (as mbot_nav robot.launch.py does), so slam_node starts at (0, 0, 0)
+    # and the map's x axis is the first leg: walls come out axis-aligned, not as diagonal
+    # pixel staircases. Gives up after 10 s so the launch can't hang if the firmware isn't up.
+    reset_odom = ExecuteProcess(
+        cmd=['timeout', '10', 'ros2', 'service', 'call',
+             '/reset_odometry', 'std_srvs/srv/Trigger', '{}'],
+        name='reset_odometry',
+        output='screen',
+    )
+
     slam = Node(
         package='mbot_slam',
         executable='slam_node',
@@ -119,8 +129,8 @@ def generate_launch_description():
         ),
 
         hardware,
-        slam,
-        controller,
+        reset_odom,
+        RegisterEventHandler(OnProcessExit(target_action=reset_odom, on_exit=[slam, controller])),
 
         TimerAction(
             period=8.0,
