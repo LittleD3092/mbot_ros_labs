@@ -23,8 +23,9 @@ from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
 
-# Level 1 saves the explored map here; Levels 2 and 3 load it by name (map_name, default event2_map)
-EVENT2_MAP = os.path.join(os.path.expanduser('~'), 'mbot_ros_labs', 'mbot_nav', 'maps', 'event2_map')
+# Level 1 saves the explored map here; Levels 2 and 3 load it by name (map_name)
+EVENT2_MAP = os.path.join(os.path.expanduser('~'), 'mbot_ros_labs', 'mbot_nav', 'maps',
+                          'competition_map_e2')
 
 
 def make_bag_recorder(context):
@@ -171,8 +172,8 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'map_name',
-            default_value='event2_map',
-            description='Map name in mbot_nav/maps, without .yaml (Level 1 saves event2_map)',
+            default_value='competition_map_e2',
+            description='Map name in mbot_nav/maps, without .yaml (Level 1 saves competition_map_e2)',
         ),
         DeclareLaunchArgument(
             'tag_positions_file',

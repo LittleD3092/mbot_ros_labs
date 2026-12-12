@@ -190,9 +190,9 @@ delete old ones now and then. `bag_dir:=<folder>` records elsewhere.
 
 ### Map Output
 
-The accuracy run saves the map to `~/mbot_ros_labs/mbot_nav/maps/competition_map.{yaml,pgm}`
+The accuracy run saves the map to `~/mbot_ros_labs/mbot_nav/maps/competition_map_e1.{yaml,pgm}`
 (with `--free 0.196`, so unknown space doesn't load as free). Rebuild (`colcon build`) before
-another launch uses it by name (`map_name:=competition_map`).
+another launch uses it by name (`map_name:=competition_map_e1`).
 
 The accuracy launch saves the generated map after the mission. Verify the configured save location in `event1.launch.py`.
 For reuse by Event 2 or Event 3, the map must be available in:
@@ -223,10 +223,10 @@ This mode starts the competition exploration stack, including:
 It uses live LiDAR and odometry. Ensure `/scan`, `/odom`, and the required robot transforms are available.
 
 When `exploration_node` logs `Exploration complete` (back at the start), the launch saves the
-map to `~/mbot_ros_labs/mbot_nav/maps/event2_map.{yaml,pgm}`, overwriting the last one. Levels 2
-and 3 load `event2_map` by default (`map_name:=...` for another). After the first save, run
+map to `~/mbot_ros_labs/mbot_nav/maps/competition_map_e2.{yaml,pgm}`, overwriting the last one. Levels 2
+and 3 load `competition_map_e2` by default (`map_name:=...` for another). After the first save, run
 `colcon build` once so the new map is installed; with `--symlink-install`, later saves are picked
-up without rebuilding. Event 1's `competition_map` is not touched.
+up without rebuilding. Event 1's `competition_map_e1` is not touched.
 
 Every run is recorded to `~/mbot_ros_labs/mbot_rosbags/<mode>_<date>_<time>`, as in Event 1
 (see Recorded runs there). Add `record:=false` for scored runs.
@@ -236,10 +236,10 @@ Every run is recorded to `~/mbot_ros_labs/mbot_rosbags/<mode>_<date>_<time>`, as
 ```bash
 ros2 launch mbot_competition event2.launch.py \
   mode:=event2_patrol \
-  map_name:=competition_map
+  map_name:=competition_map_e2
 ```
 
-Replace `competition_map` with the saved map name, without the `.yaml` extension.
+Replace `competition_map_e2` with the saved map name, without the `.yaml` extension.
 
 This mode starts map-based localization and navigation, along with the camera and AprilTag detector.
 
@@ -248,7 +248,7 @@ This mode starts map-based localization and navigation, along with the camera an
 ```bash
 ros2 launch mbot_competition event2.launch.py \
   mode:=event2_recovery \
-  map_name:=competition_map
+  map_name:=competition_map_e2
 ```
 
 This mode uses AprilTag observations to support localization recovery.

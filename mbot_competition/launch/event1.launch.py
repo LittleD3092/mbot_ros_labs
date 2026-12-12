@@ -121,7 +121,7 @@ def generate_launch_description():
         cmd=[
             'ros2', 'run', 'nav2_map_server',
             'map_saver_cli',
-            '-f', os.path.join(map_dir, 'competition_map'),
+            '-f', os.path.join(map_dir, 'competition_map_e1'),
             '--free', '0.196',  # default 0.25 loads unknown space (205) as free
         ],
         output='screen',
