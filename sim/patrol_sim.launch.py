@@ -72,7 +72,7 @@ def generate_launch_description():
         DeclareLaunchArgument('gyro_bias', default_value='0.0'),
         DeclareLaunchArgument('fork', default_value='false'),
         DeclareLaunchArgument('mission_delay', default_value='5.0',
-                              description='s before mission_runner starts (event2.launch.py: 20)'),
+                              description='s before mission_runner starts (event2.launch.py: 8)'),
         DeclareLaunchArgument('rviz', default_value='true'),
         OpaqueFunction(function=fake_robot),
         OpaqueFunction(function=stack),

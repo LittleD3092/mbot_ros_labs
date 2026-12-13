@@ -52,6 +52,11 @@ rviz-path-planning: build
 	xhost +local: >/dev/null
 	$(DOCKER_RUN_NAMED) bash -c 'source install/setup.bash && ros2 run rviz2 rviz2 -d mbot_nav/rviz/path_planning.rviz'
 
+# Event 2 on the real robot: map, scan, path, and the tag boxes and viewpoints found so far.
+rviz-event2: build
+	xhost +local: >/dev/null
+	$(DOCKER_RUN_NAMED) bash -c 'source install/setup.bash && ros2 run rviz2 rviz2 -d sim/sim_tags.rviz'
+
 clean:
 	rm -rf build install log
 

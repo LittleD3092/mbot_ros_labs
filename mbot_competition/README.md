@@ -308,7 +308,8 @@ Keep the robot still until it logs `Localized`. Where the room looks the same fr
 sees a surveyed tag, `mission_runner` picks the place that puts the tag where Level 1 found its
 box and sends it on `/initialpose`. With no tag in view it turns 45 degrees in place, stops and
 looks again (controller_node publishes nothing until localized), and afterwards turns back to the
-heading it was placed at. Then it runs the Level 2 patrol and returns to where it was placed. In the sim (Event 2 world, 6 random starts) the patrol
+heading it was placed at. After a full circle without any tag it drives 0.3 m where the lidar is clear
+and looks again from there. Then it runs the Level 2 patrol and returns to where it was placed. In the sim (Event 2 world, 6 random starts) the patrol
 took 108-124 s.
 
 ### AprilTag Configuration and Calibration
