@@ -11,6 +11,7 @@
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
+#include <geometry_msgs/msg/pose_array.hpp>
 
 #include <tf2_ros/transform_broadcaster.h>
 #include <tf2_ros/buffer.h>
@@ -62,6 +63,10 @@ public:
         // Publishers
         pose_pub_  = create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>("/estimated_pose", 10);
         cloud_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>("/particle_cloud", 10);
+        // While the global search finds several places that fit equally (a symmetric room): those
+        // places, so something else (mbot_competition mission_runner: a tag in view) can pick one
+        // and send it on /initialpose
+        candidates_pub_ = create_publisher<geometry_msgs::msg::PoseArray>("/global_candidates", 10);
         est_path_pub_ = create_publisher<nav_msgs::msg::Path>("/estimated_path", 10);
         reference_path_pub_ = create_publisher<nav_msgs::msg::Path>("/reference_path", 10);
         odom_path_pub_ = create_publisher<nav_msgs::msg::Path>("/odom_path", 10);
@@ -95,6 +100,7 @@ private:
 
     rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_pub_;
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_pub_;
+    rclcpp::Publisher<geometry_msgs::msg::PoseArray>::SharedPtr candidates_pub_;
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr est_path_pub_;
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr reference_path_pub_;
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr odom_path_pub_;
@@ -244,6 +250,11 @@ private:
             if (particle_filter_->isGlobalLocalizing()) {
                 // Still searching: the estimate is meaningless, so publish nothing that
                 // navigation could act on. Show progress instead.
+                geometry_msgs::msg::PoseArray cands;
+                cands.header.frame_id = map_.header.frame_id;
+                cands.header.stamp = scan->header.stamp;
+                for (const auto& p : particle_filter_->particleCloud().particles) cands.poses.push_back(p.pose);
+                candidates_pub_->publish(cands);
                 RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 2000,
                     "Global localization: search %d, %.0f ms per search...",
                     particle_filter_->globalUpdates(), update_ms);

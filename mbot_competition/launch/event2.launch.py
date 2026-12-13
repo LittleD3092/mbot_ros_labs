@@ -26,6 +26,8 @@ from launch_ros.substitutions import FindPackageShare
 # Level 1 saves the explored map here; Levels 2 and 3 load it by name (map_name)
 EVENT2_MAP = os.path.join(os.path.expanduser('~'), 'mbot_ros_labs', 'mbot_nav', 'maps',
                           'competition_map_e2')
+# Level 1 also saves the tag boxes it saw here (tag_mapper); Levels 2 and 3 load them
+EVENT2_TAGS = EVENT2_MAP + '_tags.yaml'
 
 
 def make_bag_recorder(context):
@@ -83,6 +85,11 @@ def generate_launch_description():
                 'exploration.launch.py',
             ])
         ),
+        launch_arguments={'map_topic': '/map_nav',   # SLAM's map plus the tag boxes
+                          # head home after explore_time whatever is left: the 10 minutes
+                          # cover the patrol too
+                          'return_after_sec': LaunchConfiguration('explore_time'),
+                          'use_wall_map': 'true', 'stop_at_corners': 'true'}.items(),
         condition=is_explore,
     )
 
@@ -98,6 +105,9 @@ def generate_launch_description():
             'map_name': map_name,
             # Recovery: unknown start pose, found by the lidar search in localization_node
             'global_init': PythonExpression(["'true' if '", mode, "' == 'event2_recovery' else 'false'"]),
+            'map_topic': '/map_nav',
+            'use_wall_map': 'true',
+            'stop_at_corners': 'true',
         }.items(),
         condition=is_patrol_or_recovery,
     )
@@ -110,6 +120,19 @@ def generate_launch_description():
                 'vision.launch.py',
             ])
         )
+    )
+
+    # Tag boxes are below the lidar: tag_mapper finds them with the camera and adds them to
+    # /map_nav for the planner. Level 1 saves them; Levels 2 and 3 start from that file.
+    tag_mapper = Node(
+        package='mbot_competition',
+        executable='tag_mapper',
+        name='tag_mapper',
+        output='screen',
+        parameters=[{
+            'output_file': PythonExpression(["'", EVENT2_TAGS, "' if '", mode, "' == 'event2_explore' else ''"]),
+            'initial_file': PythonExpression(["'' if '", mode, "' == 'event2_explore' else '", EVENT2_TAGS, "'"]),
+        }],
     )
 
     mission = Node(
@@ -127,6 +150,11 @@ def generate_launch_description():
         # Level 1: mbot_nav's exploration_node explores and returns home by itself
         condition=is_patrol_or_recovery,
     )
+
+    # Level 1: which walls the camera has looked at; exploration_node visits viewpoints for the
+    # rest before going home, so tag boxes beside the path are not missed
+    wall_checker = Node(package='mbot_competition', executable='wall_checker', name='wall_checker',
+                        output='screen', condition=is_explore)
 
     # Level 1: save the map once exploration_node reports it is back home. It has no completion
     # topic, so watch its log for the line it repeats from then on, and save only the first time.
@@ -172,12 +200,21 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'map_name',
-            default_value='competition_map_e2',
-            description='Map name in mbot_nav/maps, without .yaml (Level 1 saves competition_map_e2)',
+            # The file Level 1 just saved (an absolute path), so no colcon build is needed between
+            # levels; a bare name is looked up in the installed mbot_nav/maps
+            default_value=EVENT2_MAP,
+            description='Map without .yaml: a path, or a name in mbot_nav/maps (default: Level 1\'s map)',
         ),
         DeclareLaunchArgument(
             'tag_positions_file',
-            default_value='',
+            default_value=EVENT2_TAGS,
+            description='tag boxes for the patrol (Level 1 saves them here)',
+        ),
+        DeclareLaunchArgument(
+            'explore_time',
+            default_value='300.0',
+            description='Level 1: head home this many seconds after the start (the 10 minute limit '
+                        'covers the patrol too: ~30 s a tag plus the way back)',
         ),
         DeclareLaunchArgument('record', default_value='true',
                               description='record the run to a bag in bag_dir'),
@@ -192,6 +229,8 @@ def generate_launch_description():
         exploration,
         navigation,
         vision,
+        tag_mapper,
+        wall_checker,
 
         TimerAction(
             period=20.0,

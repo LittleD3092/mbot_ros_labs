@@ -3,13 +3,17 @@
 mission:
   map_frame: map
   base_frame: base_footprint
-  map_topic: /map
+  map_topic: /map_nav              # walls + tag boxes (tag_mapper); patrol: room to stand at a tag
   cmd_vel_topic: /cmd_vel
   tag_topic: /detections
   goal_topic: /goal_pose           # mbot_nav navigation_node
   max_runtime_sec: 600
   goal_timeout_sec: 90
-  stop_distance_m: 0.50
+  # Patrol: robot centre this far from the box centre, facing the tag (rule: tag within 50 cm
+  # of the camera). 0.50 left the camera ~0.4 m from the tag, and over 0.5 m when the robot
+  # stopped within the 0.15 m goal tolerance but short (sim). Box half-size 0.05 + robot
+  # radius 0.10 + the planner clearance still fit.
+  stop_distance_m: 0.35
   tag_ids: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
 # Event 1 route, as in the competition drawing (one lap, ends at the start). Driven on the SLAM

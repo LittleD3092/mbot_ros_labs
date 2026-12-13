@@ -225,6 +225,14 @@ mbot_interfaces::msg::Pose2DArray AStarPlanner::smoothPath(
     size_t current = 0;
     pruned.poses.push_back(raw_path.poses.front());
 
+    // Clearance of raw waypoint i (its cell's distance to the nearest wall)
+    auto rawClearance = [&](size_t i) {
+        const auto& o = dist_grid.getOrigin().position;
+        const float r = dist_grid.getResolution();
+        return dist_grid.getDistance(static_cast<int>((raw_path.poses[i].x - o.x) / r),
+                                     static_cast<int>((raw_path.poses[i].y - o.y) / r));
+    };
+
     // Farthest waypoint reachable from `from` along a straight line with this clearance
     auto farthestVisible = [&](size_t from, float clearance) {
         size_t next = raw_path.poses.size() - 1;
@@ -244,9 +252,21 @@ mbot_interfaces::msg::Pose2DArray AStarPlanner::smoothPath(
         // the robot clipped corners there, and small map updates kept pushing the path under
         // navigation_node's path_clearance_ (replan, often a turn back). So first look for a
         // shortcut with kCornerMargin to spare; in a narrow passage there may be none.
-        size_t next = farthestVisible(current, min_clearance_ + kCornerMargin);
+        // There, a shortcut may not come closer to the walls than the A* path it replaces (which
+        // the obstacle cost keeps centred), less 1 cm. Shortcuts at plain min_clearance_ hugged
+        // walls: with the fallback (0.11) for one narrow gap, the robot clipped a thin wall end
+        // SLAM drew 6 cm short far from the gap, and in the gap it ran 0.11 m from one side with
+        // 0.156 m available at the centre (sim arena 3).
+        size_t next = farthestVisible(current, kMinClearance + kCornerMargin);
         if (next == current + 1) {
-            next = farthestVisible(current, min_clearance_);
+            float lowest = rawClearance(current);
+            for (size_t j = current + 1; j < raw_path.poses.size(); ++j) {
+                lowest = std::min(lowest, rawClearance(j));
+                const auto& p1 = raw_path.poses[current];
+                const auto& p2 = raw_path.poses[j];
+                if (!isLineFree(dist_grid, p1.x, p1.y, p2.x, p2.y, std::max(min_clearance_, lowest - 0.01f))) break;
+                next = j;
+            }
         }
 
         geometry_msgs::msg::Pose2D pose = raw_path.poses[next];

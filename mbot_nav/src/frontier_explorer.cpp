@@ -15,6 +15,12 @@ std::optional<geometry_msgs::msg::Pose2D> FrontierExplorer::selectGoal(
     // Detect frontier cells
     std::vector<geometry_msgs::msg::Point> goal_points;
     auto raw_frontiers = detectFrontiers(robot_gx, robot_gy, dist_grid, goal_points);
+    if (raw_frontiers.empty()) {   // narrow passages: as navigation_node, try less clearance
+        const double normal = robot_clearance;
+        robot_clearance = fallback_clearance;
+        raw_frontiers = detectFrontiers(robot_gx, robot_gy, dist_grid, goal_points);
+        robot_clearance = normal;
+    }
 
     if (raw_frontiers.empty()) {
         RCLCPP_INFO(rclcpp::get_logger("frontier_explorer"), "No frontiers found");
@@ -222,6 +228,53 @@ bool FrontierExplorer::isGoalReachable(
     const geometry_msgs::msg::Pose2D &goal,
     const ObstacleDistanceGrid &dist_grid)
 {
+    if (pathLength(robot_pose, goal, dist_grid) >= 0.0) return true;
+    // A goal picked with fallback_clearance stays reachable with it
+    const double normal = robot_clearance;
+    robot_clearance = fallback_clearance;
+    const bool ok = pathLength(robot_pose, goal, dist_grid) >= 0.0;
+    robot_clearance = normal;
+    return ok;
+}
+
+std::vector<double> FrontierExplorer::pathLengths(
+    const geometry_msgs::msg::Pose2D &robot_pose,
+    const ObstacleDistanceGrid &dist_grid)
+{
+    const double res = dist_grid.getResolution();
+    const int width = dist_grid.getWidth();
+    std::vector<double> out(width * dist_grid.getHeight(), -1.0);
+    int x0 = static_cast<int>((robot_pose.x - dist_grid.getOrigin().position.x) / res);
+    int y0 = static_cast<int>((robot_pose.y - dist_grid.getOrigin().position.y) / res);
+    if (!snapStartCell(x0, y0, dist_grid)) return out;
+
+    std::queue<std::pair<int, int>> q;
+    q.push({x0, y0});
+    out[y0 * width + x0] = 0.0;
+    const int dx[4] = {1, -1, 0, 0};
+    const int dy[4] = {0, 0, 1, -1};
+    while (!q.empty()) {
+        auto [x, y] = q.front();
+        q.pop();
+        for (int i = 0; i < 4; ++i) {
+            const int nx = x + dx[i];
+            const int ny = y + dy[i];
+            if (!dist_grid.isCellInGrid(nx, ny) || out[ny * width + nx] >= 0.0 ||
+                !isDrivable(nx, ny, dist_grid)) {
+                continue;
+            }
+            out[ny * width + nx] = out[y * width + x] + res;
+            q.push({nx, ny});
+        }
+    }
+    return out;
+}
+
+double FrontierExplorer::pathLength(
+    const geometry_msgs::msg::Pose2D &robot_pose,
+    const geometry_msgs::msg::Pose2D &goal,
+    const ObstacleDistanceGrid &dist_grid)
+{
     const double res = dist_grid.getResolution();
     const double ox = dist_grid.getOrigin().position.x;
     const double oy = dist_grid.getOrigin().position.y;
@@ -232,15 +285,15 @@ bool FrontierExplorer::isGoalReachable(
 
     if (!snapStartCell(robot_gx, robot_gy, dist_grid) ||
         !isDrivable(goal_gx, goal_gy, dist_grid)) {
-        return false;
+        return -1.0;
     }
 
     // Same BFS as detectFrontiers, stopping as soon as the goal's cell is reached
     const int width = dist_grid.getWidth();
-    std::vector<bool> visited(width * dist_grid.getHeight(), false);
+    std::vector<int> steps(width * dist_grid.getHeight(), -1);   // -1 = not visited
     std::queue<std::pair<int, int>> q;
     q.push({robot_gx, robot_gy});
-    visited[robot_gy * width + robot_gx] = true;
+    steps[robot_gy * width + robot_gx] = 0;
 
     const int dx[4] = {1, -1, 0, 0};
     const int dy[4] = {0, 0, 1, -1};
@@ -249,20 +302,20 @@ bool FrontierExplorer::isGoalReachable(
         auto [x, y] = q.front();
         q.pop();
         if (x == goal_gx && y == goal_gy) {
-            return true;
+            return steps[y * width + x] * res;
         }
         for (int i = 0; i < 4; ++i) {
             const int nx = x + dx[i];
             const int ny = y + dy[i];
-            if (!dist_grid.isCellInGrid(nx, ny) || visited[ny * width + nx] ||
+            if (!dist_grid.isCellInGrid(nx, ny) || steps[ny * width + nx] >= 0 ||
                 !isDrivable(nx, ny, dist_grid)) {
                 continue;
             }
-            visited[ny * width + nx] = true;
+            steps[ny * width + nx] = steps[y * width + x] + 1;
             q.push({nx, ny});
         }
     }
-    return false;
+    return -1.0;
 }
 
 bool FrontierExplorer::snapStartCell(int &x, int &y, const ObstacleDistanceGrid &dist_grid)

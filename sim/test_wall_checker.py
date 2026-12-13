@@ -1,0 +1,123 @@
+"""Self-check for mbot_competition's wall_checker (no robot or sim needed).
+
+    source install/setup.bash && python3 sim/test_wall_checker.py
+
+A 2 m x 1 m room with the camera in the middle looking along +x: the walls ahead within
+range are checked, the ones behind are not, and the viewpoints for the rest sit in free
+space at least CLEARANCE from the walls, facing unchecked walls.
+"""
+import math
+
+import numpy as np
+import rclpy
+from geometry_msgs.msg import TransformStamped
+from nav_msgs.msg import OccupancyGrid
+
+from mbot_competition import wall_checker as wc
+
+RES = 0.05
+
+
+def room():
+    g = np.full((30, 50), -1, dtype=np.int8)      # 2.5 m x 1.5 m map, origin (0, 0)
+    g[5:25, 5:45] = 0                               # free inside
+    g[5:25, 5] = g[5:25, 44] = 100                  # walls x = 0.25..0.30 and 2.20..2.25
+    g[5, 5:45] = g[24, 5:45] = 100                  # walls y = 0.25..0.30 and 1.20..1.25
+    m = OccupancyGrid()
+    m.header.frame_id = 'map'
+    m.info.resolution, m.info.width, m.info.height = RES, 50, 30
+    m.info.origin.orientation.w = 1.0
+    m.data = g.ravel().tolist()
+    return m
+
+
+def camera_at(node, x, y, yaw):
+    t = TransformStamped()
+    t.header.frame_id, t.child_frame_id = 'map', 'camera'
+    t.transform.translation.x, t.transform.translation.y = x, y
+    # optical frame looking along yaw: z forward, x right, y down
+    q = rpy_to_quat(-math.pi / 2, 0, yaw - math.pi / 2)
+    t.transform.rotation.x, t.transform.rotation.y, t.transform.rotation.z, t.transform.rotation.w = q
+    node.tf_buffer.set_transform_static(t, 'test')
+
+
+def rpy_to_quat(r, p, y):
+    cr, sr, cp, sp, cy, sy = (math.cos(r / 2), math.sin(r / 2), math.cos(p / 2),
+                              math.sin(p / 2), math.cos(y / 2), math.sin(y / 2))
+    return (sr * cp * cy - cr * sp * sy, cr * sp * cy + sr * cp * sy,
+            cr * cp * sy - sr * sp * cy, cr * cp * cy + sr * sp * sy)
+
+
+def main():
+    rclpy.init()
+    node = wc.WallChecker()
+    node.on_map(room())
+    camera_at(node, 1.6, 0.75, 0.0)                 # 0.6 m from the +x wall, facing it
+    node.look()
+    seen = node.seen
+    xs = lambda c: (c + 0.5) * RES
+    assert seen[:, 44].sum() >= 8, 'the wall ahead should be checked'
+    assert seen[:, 5].sum() == 0, 'the wall behind must not be checked'
+    rows = np.nonzero(seen[:, 44])[0]
+    assert all(abs(math.atan2((r + 0.5) * RES - 0.75, xs(44) - 1.6)) <= wc.HALF_FOV + 0.05 for r in rows)
+
+    node.publish_viewpoints()
+    vps = [v[:3] for v in node.vps]
+    first = list(vps)
+    node.publish_viewpoints()
+    assert [v[:3] for v in node.vps] == first, 'viewpoints keep their places between updates'
+    assert vps, 'unchecked walls need viewpoints'
+    g = node.grid
+    for x, y, h in vps:
+        r, c = int(y / RES), int(x / RES)
+        assert 0 <= g[r, c] < wc.OCCUPIED, 'viewpoint in free space'
+        occ = np.argwhere(g >= wc.OCCUPIED)
+        d = np.hypot((occ[:, 1] + 0.5) * RES - x, (occ[:, 0] + 0.5) * RES - y).min()
+        assert d >= wc.CLEARANCE - RES / 2, 'viewpoint keeps clear of the walls (%.2f)' % d
+    # The middle of the room is floor to check too (away from the walls)
+    assert node.floor_mask[14, 24] and not node.floor_mask[6, 24], "floor points: mid-room, not by a wall"
+    assert not node.seen[14, 24], "the floor behind the camera is not checked"
+    # Visiting the viewpoints (as exploration_node does, until none are left) checks every wall
+    # inside the room and the floor
+    visited = 0
+    for _ in range(5):
+        for x, y, h in [v[:3] for v in node.vps]:
+            camera_at(node, x, y, h)
+            node.look()
+            visited += 1
+        node.publish_viewpoints()
+        if not node.vps:
+            break
+    w, f, u = node.walls(), node.floor_mask, node.unchecked()
+    print('viewpoints visited: %d; walls checked %d of %d, floor %d of %d' % (
+        visited, (w & ~u).sum(), w.sum(), (f & ~u).sum(), f.sum()))
+    assert (w & ~u).sum() >= 0.9 * w.sum()  # the rest: corner pieces under MIN_CELLS, not worth a trip
+    assert (f & ~u).sum() >= 0.9 * f.sum()
+    assert not node.vps, 'no viewpoints left once the walls and floor are checked'
+    # A single speck in the room is not a wall
+    node.grid[15, 25] = 100
+    assert not node.walls()[15, 25]
+    # Tag pairs: a duplicate box (SLAM slip) doesn't count; a box seen from one side does
+    from visualization_msgs.msg import Marker, MarkerArray
+
+    def boxes(*labels):
+        a = MarkerArray()
+        for k, s in enumerate(labels):
+            m = Marker()
+            m.ns, m.id, m.text = 'ids', k, 'tags ' + s
+            a.markers.append(m)
+        return a
+    node.on_tag_boxes(boxes('1/2', '2', '3/4', '5'))
+    node.publish_viewpoints()
+    assert not node.tags_found, '3 pairs (one box twice) is not all 4'
+    node.on_tag_boxes(boxes('1/2', '2', '3/4', '5', '8'))
+    node.seen[:] = False
+    node.publish_viewpoints()
+    assert node.tags_found and not node.vps, 'all 4 pairs: no viewpoints'
+    print('wall_checker self-check OK')
+    node.destroy_node()
+    rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

@@ -224,9 +224,43 @@ It uses live LiDAR and odometry. Ensure `/scan`, `/odom`, and the required robot
 
 When `exploration_node` logs `Exploration complete` (back at the start), the launch saves the
 map to `~/mbot_ros_labs/mbot_nav/maps/competition_map_e2.{yaml,pgm}`, overwriting the last one. Levels 2
-and 3 load `competition_map_e2` by default (`map_name:=...` for another). After the first save, run
-`colcon build` once so the new map is installed; with `--symlink-install`, later saves are picked
-up without rebuilding. Event 1's `competition_map_e1` is not touched.
+and 3 load that file directly by default, so no `colcon build` is needed in between
+(`map_name:=...` for another: a path, or a name in mbot_nav/maps). Event 1's `competition_map_e1`
+is not touched.
+
+On competition day, three launches, one per level (Ctrl-C between them):
+
+1. Level 1: `ros2 launch mbot_competition event2.launch.py`. Wait for `Exploration complete` and
+   the map save, with the robot back at the start; tell the instructor.
+2. Level 2: leave the robot where it is (the start) and run
+   `ros2 launch mbot_competition event2.launch.py mode:=event2_patrol`.
+3. Level 3: the instructor places the robot; run
+   `ros2 launch mbot_competition event2.launch.py mode:=event2_recovery`.
+
+Levels 2 and 3 use Level 1's map and tag survey, so Level 1 comes first in every attempt. In the
+sim, `make sim-e2l2` and `make sim-e2l3` do the same (see sim/README.md).
+
+The tag boxes are surveyed during the same run: `tag_mapper` (see Survey AprilTags) saves every
+box the camera sees to `competition_map_e2_tags.yaml`, next to the map, which Levels 2 and 3
+load by default. The boxes are below the lidar, so it also adds them to `/map_nav`, the map the
+planner and explorer use; the saved map stays SLAM's own (localization only sees walls). A box
+goes into `/map_nav` from its first detection, so the planner steers around it at once; the saved
+file only lists boxes seen `min_observations` times (3).
+
+The lidar finishes the map before the camera has seen every wall, so `wall_checker` marks the
+wall cells the camera has seen and publishes `/wall_viewpoints`: spots facing the walls it has
+not. After the frontiers run out, `exploration_node` drives to those viewpoints (skipping any it
+can't reach, or one it has waited 8 s at) and then returns to the start. Once `tag_mapper` has
+confirmed boxes for all 4 tag ID pairs (1/2, 3/4, 5/6, 7/8), the wall checks stop: the explorer
+only finishes the frontiers. Its log says
+`Walls checked by the camera: X of Y cells` every 10 s. The 10 minutes cover Level 1 and the
+patrol together, so the explorer heads home after `explore_time` seconds (default 300) even
+with viewpoints left: `explore_time:=240` leaves more for the patrol. In RViz, add a PoseArray
+display on `/wall_viewpoints` (sim/sim_tags.rviz has one).
+
+Near walls the controller tracks the path with a short lookahead (`use_wall_map`, on in the
+exploration and navigation launches, off in Event 1): pure pursuit cut corners by 1-3 cm and
+clipped wall ends on paths at the planner's 11 cm fallback clearance.
 
 Every run is recorded to `~/mbot_ros_labs/mbot_rosbags/<mode>_<date>_<time>`, as in Event 1
 (see Recorded runs there). Add `record:=false` for scored runs.
@@ -243,6 +277,12 @@ Replace `competition_map_e2` with the saved map name, without the `.yaml` extens
 
 This mode starts map-based localization and navigation, along with the camera and AprilTag detector.
 
+Start it with the robot where Level 1 started: `mission_runner` gives localization that pose (the
+saved map's origin), so no '2D Pose Estimate' is needed. It visits one tag per box (each box has
+two IDs, 1/2, 3/4, ...), in ascending ID order: 0.35 m from the box centre (`stop_distance_m`), facing the face Level 1 saw most, then a
+360-degree turn, then back to the start. In the sim (Event 2 world) Level 1 + Level 2 took
+about 250 s and ended 2 cm from the start.
+
 ### Level 3: Localization Recovery
 
 ```bash
@@ -252,6 +292,15 @@ ros2 launch mbot_competition event2.launch.py \
 ```
 
 This mode uses AprilTag observations to support localization recovery.
+
+The start pose is found by `localization_node`'s lidar search over the saved map (`global_init`).
+Keep the robot still until it logs `Localized`. Where the room looks the same from two places
+(e.g. turned 180 degrees), the search lists them on `/global_candidates` and waits; if the camera
+sees a surveyed tag, `mission_runner` picks the place that puts the tag where Level 1 found its
+box and sends it on `/initialpose`. With no tag in view it turns 45 degrees in place, stops and
+looks again (controller_node publishes nothing until localized), and afterwards turns back to the
+heading it was placed at. Then it runs the Level 2 patrol and returns to where it was placed. In the sim (Event 2 world, 6 random starts) the patrol
+took 108-124 s.
 
 ### AprilTag Configuration and Calibration
 
@@ -292,7 +341,7 @@ Run the tag mapper while mapping, with `/detections` and the required `map` to c
 ```bash
 ros2 run mbot_competition tag_mapper --ros-args \
   -p output_file:=$HOME/mbot_ros_labs/src/mbot_competition/config/tag_positions.yaml \
-  -p target_ids:="[1,2,3,4,5,6,7,8,9,10]" \
+  -p target_ids:="[1,2,3,4,5,6,7,8,9]" \
   -p min_observations:=5
 ```
 
@@ -305,6 +354,13 @@ cat ~/mbot_ros_labs/src/mbot_competition/config/tag_positions.yaml
 ```
 
 Verify the four patrol tag IDs, surveyed positions, and approach directions against the actual competition layout.
+
+`event2.launch.py` now starts `tag_mapper` in every mode, so this happens automatically: Level 1
+saves `~/mbot_ros_labs/mbot_nav/maps/competition_map_e2_tags.yaml`, and Levels 2 and 3 load it.
+It reads each tag's pose from TF (`camera -> tagCustom48h12:<id>`; `/detections` has no pose),
+puts the box centre 5 cm behind the tag, and groups IDs by box, so `x, y` in the file is the box
+centre and `yaw` the heading the tag was seen from. It saves every second (no Ctrl-C needed)
+and publishes `/map_nav` (the map plus the boxes) and `/tag_boxes` (markers for RViz).
 
 ---
 

@@ -1,0 +1,8 @@
+# Tag boxes for sim/worlds/event2.yaml (fake_camera.py): 10 cm boxes, each with two IDs on
+# alternate sides (faces [1, 2, 1, 2], anticlockwise from yaw). Placed 9-13 cm from a wall,
+# so they don't block a corridor.
+boxes:
+  - {x: 0.62, y: -0.72, yaw: 0, faces: [1, 2, 1, 2]}     # bottom-left corridor
+  - {x: 1.25, y: 0.78, yaw: 0, faces: [3, 4, 3, 4]}      # top of the middle-left room
+  - {x: 2.15, y: 0.10, yaw: 0, faces: [5, 6, 5, 6]}      # middle-right room
+  - {x: 3.30, y: 0.18, yaw: 0, faces: [7, 8, 7, 8]}      # right room's far end

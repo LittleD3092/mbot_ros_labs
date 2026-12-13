@@ -1,6 +1,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <geometry_msgs/msg/twist.hpp>
 #include <nav_msgs/msg/odometry.hpp>
+#include <nav_msgs/msg/occupancy_grid.hpp>
 #include <mbot_interfaces/msg/pose2_d_array.hpp>
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
@@ -32,6 +33,18 @@ public:
             RCLCPP_INFO(get_logger(), "Using LOCALIZATION mode (TF map->base_footprint)");
             tf_buffer_   = std::make_shared<tf2_ros::Buffer>(this->get_clock());
             tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
+            // Short lookahead near walls (see PurePursuitController::walls). Off by default so
+            // Event 1's robot-tuned run is unchanged; launch files that turn it on remap /map
+            // to the planner's map (/map_nav in Event 2: walls plus tag boxes).
+            controller_.stop_at_corners = declare_parameter<bool>("stop_at_corners", false);
+            if (declare_parameter<bool>("use_wall_map", false)) {
+                map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
+                    "/map", rclcpp::QoS(rclcpp::KeepLast(1)).transient_local().reliable(),
+                    [this](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) {
+                        dist_grid_.computeDistFromMap(*msg);
+                        controller_.walls = &dist_grid_;
+                    });
+            }
         } else {
             RCLCPP_INFO(get_logger(), "Using ODOMETRY mode (/odom topic)");
             odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
@@ -64,6 +77,8 @@ private:
     Controller controller_;
 
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr            odom_sub_;
+    rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr       map_sub_;
+    ObstacleDistanceGrid dist_grid_;
     rclcpp::Subscription<mbot_interfaces::msg::Pose2DArray>::SharedPtr  waypoints_sub_;
     rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr             cmd_vel_pub_;
     rclcpp::TimerBase::SharedPtr                                        timer_;

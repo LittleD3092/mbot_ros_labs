@@ -127,6 +127,10 @@ private:
         latest_map_ = msg;
         dist_grid_.computeDistFromMap(*msg);
         // RCLCPP_INFO(this->get_logger(), "Updated distance grid from map");
+        // Check the path against the new map now, not at the next 1 s timer tick: a tag box
+        // (below the lidar) is added only when the camera sees it, which can be ~1.5 s before
+        // the robot reaches it.
+        if (pose_source_ == "tf") updateRobotPose();
     }
 
     void initialPoseCallback(const geometry_msgs::msg::PoseWithCovarianceStamped::SharedPtr msg)
@@ -159,7 +163,10 @@ private:
         RCLCPP_INFO(this->get_logger(), "Received goal pose: (%.2f, %.2f, %.2f)",
                     pose2d.x, pose2d.y, pose2d.theta);
 
-        // Plan path immediately if we have robot pose
+        // Plan path immediately if we have robot pose. Read it now: right after localization
+        // the 1 s timer may not have, and it then took a goal at the robot's position as reached
+        // without planning (no turn to the goal heading).
+        if (pose_source_ == "tf") lookupRobotPose();
         if (robot_pose_) {
             planPath();
         }

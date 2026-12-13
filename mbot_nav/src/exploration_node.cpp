@@ -2,6 +2,7 @@
 #include "nav_msgs/msg/occupancy_grid.hpp"
 #include "geometry_msgs/msg/pose2_d.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
+#include "geometry_msgs/msg/pose_array.hpp"
 #include <tf2_ros/transform_listener.h>
 #include <tf2_ros/buffer.h>
 #include <tf2/exceptions.h>
@@ -29,6 +30,15 @@ public:
             "/map",
             rclcpp::QoS(rclcpp::KeepLast(1)).transient_local().reliable(),
             std::bind(&ExplorationNode::mapCallback, this, std::placeholders::_1));
+        // Viewpoints for walls the camera has not looked at yet (mbot_competition wall_checker).
+        // Visited after the frontiers run out, before going home. None published: as before.
+        viewpoint_sub_ = this->create_subscription<geometry_msgs::msg::PoseArray>(
+            "/wall_viewpoints", rclcpp::QoS(1).transient_local(),
+            [this](const geometry_msgs::msg::PoseArray::SharedPtr msg) { viewpoints_ = msg; });
+        // Head home this long after the start whatever is left to do (0: never). Event 2 has a
+        // 10 minute limit for exploring and returning.
+        return_after_sec_ = this->declare_parameter<double>("return_after_sec", 0.0);
+
         // Timer to run frontier selection
         timer_ = this->create_wall_timer(
             std::chrono::duration<double>(1.0),
@@ -41,6 +51,8 @@ public:
 private:
     // Subscriptions
     rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
+    rclcpp::Subscription<geometry_msgs::msg::PoseArray>::SharedPtr viewpoint_sub_;
+    geometry_msgs::msg::PoseArray::SharedPtr viewpoints_;
 
     // Timer for periodic frontier selection
     rclcpp::TimerBase::SharedPtr timer_;
@@ -66,6 +78,81 @@ private:
     int no_frontier_count_ = 0;       // Counter for consecutive "no frontier" results
     int no_frontier_retry_ = 10;      // Give it N retries before returning to origin
     double goal_reached_threshold_ = 0.15;
+
+    // Wall viewpoints (after the frontiers) and the time limit
+    double return_after_sec_ = 0.0;
+    std::optional<rclcpp::Time> start_time_;
+    bool frontiers_done_ = false;
+    bool at_viewpoint_ = false;                    // current_goal_ is a wall viewpoint
+    std::optional<rclcpp::Time> arrived_time_;     // reached it; waiting for the camera
+    std::vector<geometry_msgs::msg::Pose2D> skipped_;
+    static constexpr double kViewpointDwellSec = 8.0;  // give up on a viewpoint after this
+
+    static double dist(const geometry_msgs::msg::Pose2D& a, double x, double y)
+    {
+        return std::hypot(a.x - x, a.y - y);
+    }
+
+    // Still a viewpoint wall_checker publishes? (it drops one once the camera has seen its walls)
+    bool viewpointPending(const geometry_msgs::msg::Pose2D& g) const
+    {
+        if (!viewpoints_) return false;
+        for (const auto& p : viewpoints_->poses) {
+            if (dist(g, p.position.x, p.position.y) < 0.05) return true;
+        }
+        return false;
+    }
+
+    // Nearest viewpoint not skipped and reachable
+    std::optional<geometry_msgs::msg::Pose2D> nextViewpoint(const geometry_msgs::msg::Pose2D& robot)
+    {
+        std::optional<geometry_msgs::msg::Pose2D> best;
+        if (!viewpoints_) return best;
+        double best_d = 1e9;
+        // Nearest by driving distance (straight-line nearest can be behind a wall): one search
+        const auto paths = frontier_explorer_.pathLengths(robot, dist_grid_);
+        std::vector<double> tight;   // with the fallback clearance, if needed
+        const double res = dist_grid_.getResolution();
+        for (const auto& p : viewpoints_->poses) {
+            geometry_msgs::msg::Pose2D v;
+            v.x = p.position.x;
+            v.y = p.position.y;
+            v.theta = yawFromQuaternion(p.orientation);
+            bool skip = false;
+            for (const auto& s : skipped_) skip = skip || dist(s, v.x, v.y) < 0.10;
+            if (skip) continue;
+            const int gx = static_cast<int>((v.x - dist_grid_.getOrigin().position.x) / res);
+            const int gy = static_cast<int>((v.y - dist_grid_.getOrigin().position.y) / res);
+            if (!dist_grid_.isCellInGrid(gx, gy)) continue;
+            double d = paths[gy * dist_grid_.getWidth() + gx];
+            if (d < 0.0) {   // through a narrow gap, or from a tight spot: as navigation_node, less clearance
+                if (tight.empty()) {
+                    const double normal = frontier_explorer_.robot_clearance;
+                    frontier_explorer_.robot_clearance = frontier_explorer_.fallback_clearance;
+                    tight = frontier_explorer_.pathLengths(robot, dist_grid_);
+                    frontier_explorer_.robot_clearance = normal;
+                }
+                d = tight[gy * dist_grid_.getWidth() + gx];
+            }
+            // Unreachable now: not skipped for good (it was, and with the robot in a tight spot every
+            // viewpoint was at once: home with 45 left and a box unseen, sim arena 1)
+            if (d < 0.0) continue;
+            if (d >= best_d) continue;
+            best = v;
+            best_d = d;
+        }
+        return best;
+    }
+
+    void returnHome(const char* why)
+    {
+        RCLCPP_INFO(this->get_logger(), "%s Returning to origin.", why);
+        current_goal_    = origin_pose_.value();
+        is_returning_    = true;
+        at_viewpoint_    = false;
+        no_frontier_count_ = 0;
+        publishGoal(current_goal_.value());
+    }
 
     void mapCallback(const nav_msgs::msg::OccupancyGrid::SharedPtr msg)
     {
@@ -96,8 +183,38 @@ private:
         // Latch origin on first successful pose
         if (!origin_pose_) {
             origin_pose_ = robot_pose;
+            start_time_ = this->now();
             RCLCPP_INFO(this->get_logger(), "Origin: (%.2f, %.2f)", origin_pose_->x, origin_pose_->y);
             return;
+        }
+
+        if (!is_returning_ && return_after_sec_ > 0.0 &&
+            (this->now() - *start_time_).seconds() > return_after_sec_) {
+            returnHome("Time limit reached.");
+            return;
+        }
+
+        // A wall viewpoint is done once wall_checker drops it (the camera saw its walls).
+        // Skip it if it can't be reached, or the camera still hasn't seen them a while after
+        // arriving.
+        if (current_goal_ && at_viewpoint_) {
+            const bool arrived = dist(*current_goal_, robot_pose.x, robot_pose.y) <= goal_reached_threshold_;
+            if (arrived && !arrived_time_) arrived_time_ = this->now();
+            if (!viewpointPending(*current_goal_)) {
+                RCLCPP_INFO(this->get_logger(), "Wall viewpoint (%.2f, %.2f) checked.",
+                            current_goal_->x, current_goal_->y);
+                current_goal_.reset();
+            } else if ((arrived_time_ && (this->now() - *arrived_time_).seconds() > kViewpointDwellSec) ||
+                       !frontier_explorer_.isGoalReachable(robot_pose, *current_goal_, dist_grid_)) {
+                RCLCPP_WARN(this->get_logger(), "Skipping wall viewpoint (%.2f, %.2f).",
+                            current_goal_->x, current_goal_->y);
+                skipped_.push_back(*current_goal_);
+                current_goal_.reset();
+            } else {
+                return;
+            }
+            at_viewpoint_ = false;
+            arrived_time_.reset();
         }
 
         // Check if current goal was reached
@@ -129,6 +246,32 @@ private:
             return;
         }
 
+        // Frontiers done: look at the walls the camera missed, then go home
+        if (frontiers_done_) {
+            // A viewpoint trip can open new frontiers (e.g. a corridor seen from its mouth): explore
+            // them first. shortcut: can go back and forth with a frontier that never clears;
+            // return_after_sec bounds it.
+            if (auto goal = frontier_explorer_.selectGoal(robot_pose, dist_grid_)) {
+                RCLCPP_INFO(this->get_logger(), "New frontier seen while checking walls: exploring again.");
+                frontiers_done_ = false;
+                no_frontier_count_ = 0;
+                current_goal_ = goal.value();
+                RCLCPP_INFO(this->get_logger(), "New goal: (%.2f, %.2f)", current_goal_->x, current_goal_->y);
+                publishGoal(current_goal_.value());
+                return;
+            }
+            if (auto v = nextViewpoint(robot_pose)) {
+                current_goal_ = v;
+                at_viewpoint_ = true;
+                RCLCPP_INFO(this->get_logger(), "Wall viewpoint: (%.2f, %.2f), facing %.0f deg",
+                            v->x, v->y, v->theta * 180.0 / M_PI);
+                publishGoal(*v);
+            } else {
+                returnHome(viewpoints_ ? "All walls checked." : "Exploration done.");
+            }
+            return;
+        }
+
         // Select the next frontier goal
         auto goal = frontier_explorer_.selectGoal(robot_pose, dist_grid_);
         if (!goal) {
@@ -136,11 +279,12 @@ private:
             RCLCPP_WARN(this->get_logger(), "No frontier found (%d/%d).",
                         no_frontier_count_, no_frontier_retry_);
             if (no_frontier_count_ >= no_frontier_retry_) {
-                RCLCPP_INFO(this->get_logger(), "Exploration done. Returning to origin.");
-                current_goal_    = origin_pose_.value();
-                is_returning_    = true;
-                no_frontier_count_ = 0;
-                publishGoal(current_goal_.value());
+                if (viewpoints_) {
+                    RCLCPP_INFO(this->get_logger(), "Frontiers done. Checking the walls the camera missed.");
+                    frontiers_done_ = true;
+                } else {
+                    returnHome("Exploration done.");
+                }
             }
             return;
         }
