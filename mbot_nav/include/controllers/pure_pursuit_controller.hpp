@@ -5,6 +5,7 @@
 #include <vector>
 #include <cmath>
 #include "utils.hpp"
+#include "obstacle_distance_grid.hpp"
 
 // Pure Pursuit controller — geometric path tracker.
 // Call computeVelocityCommands() at ~20 Hz. All waypoints are in the world frame.
@@ -30,6 +31,7 @@ public:
     // Same turn rate limit as RTR: SLAM was tuned for it (it skips mapping fast-turning scans)
     double angular_speed_limit = M_PI / 4.0;  // rad/s (was 1.0)
     double goal_threshold      = 0.015; // meters — position tolerance for final goal (Level 1 return: 200 pts < 3 cm)
+    double turn_only_distance  = 0.05;  // m: a goal closer than this only turns to its heading (setPlan)
     double heading_threshold   = 0.05;  // rad   — heading tolerance for final goal
     double angular_gain        = 2.0;   // P gain for turning in place (final heading, sharp turns)
     // Slowest final-heading turn: below about this the real wheels stay in static friction and
@@ -42,6 +44,20 @@ public:
     double turn_in_place_angle = M_PI / 6.0;   // rad (30 deg)
     double drive_again_angle   = M_PI / 18.0;  // rad (10 deg)
 
+    // Wall map (the planner's: walls and tag boxes). Within near_wall of a wall the controller
+    // uses near_wall_lookahead. The planner checks the path only, at 0.11 m clearance in the
+    // fallback (robot radius 0.10), and pure pursuit cut corners by 1-3 cm: that clipped wall
+    // ends in the sim (Event 2 wall checks). nullptr: always the normal lookahead.
+    const ObstacleDistanceGrid* walls = nullptr;
+    double near_wall           = 0.15;  // m, robot centre to the nearest occupied cell centre
+    double near_wall_lookahead = 0.06;  // m
+
+    // At a path corner sharper than turn_in_place_angle, drive to it and turn in place to face
+    // the next segment before driving it, so the camera sees it first (the lidar can't see
+    // Event 2's tag boxes). Without this the robot drove a 65 deg corner as an arc and hit an
+    // unseen box just past it (sim arena 7). Off for Event 1's speed run.
+    bool stop_at_corners = false;
+
 private:
     std::vector<geometry_msgs::msg::Pose2D> path_;  // waypoints not passed yet
     // Start of the current path segment (seg_start_ -> path_[0]): the robot's position
@@ -52,6 +68,9 @@ private:
     bool at_goal_ = false;
     // True while turning in place toward the lookahead point (see turn_in_place_angle)
     bool turning_in_place_ = false;
+
+    geometry_msgs::msg::Twist pursue(double x, double y, double theta);  // pure pursuit, no check
+    double clearanceAt(double x, double y) const;
 
     // Find the lookahead point; pops passed waypoints from path_.
     // Returns false if there is no path.

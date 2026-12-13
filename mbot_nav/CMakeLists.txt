@@ -45,6 +45,7 @@ add_executable(controller_node
   src/controllers/rtr_controller.cpp
   src/controllers/pure_pursuit_controller.cpp
   src/controllers/example_controller.cpp
+  src/obstacle_distance_grid.cpp
   src/controller_node.cpp
 )
 ament_target_dependencies(controller_node ${DEPS})

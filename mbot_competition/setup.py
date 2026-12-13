@@ -37,6 +37,7 @@ setup(
         'console_scripts': [
             'mission_runner = mbot_competition.mission_runner:main',
             'tag_mapper = mbot_competition.tag_mapper:main',
+            'wall_checker = mbot_competition.wall_checker:main',
             'forklift_controller = mbot_competition.forklift_controller:main',
         ],
     },

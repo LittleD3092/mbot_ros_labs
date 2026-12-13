@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Random maze worlds for testing global (initial) localization.
 
-    python3 sim/random_maze.py SEED OUT_DIR        # writes world.{pgm,yaml}, saved.{pgm,yaml}
+    python3 sim/random_maze.py SEED OUT_DIR        # writes world.*, saved.*, boxes.yaml
 
 Each seed gives a different maze: a grid of square cells (0.5-0.65 m) carved into a maze,
 with some extra walls removed (loops and open rooms) and some posts at wall corners.
@@ -14,6 +14,10 @@ Two maps are written:
            makes map_server load the unknown space as free, like the team's real maps).
 
 Both maps share one frame, so the true start pose is valid in both.
+
+boxes.yaml: four tag boxes for fake_mbot's tags_yaml (IDs 1/2, 3/4, 5/6, 7/8, each ID on two
+opposite sides: faces [1, 2, 1, 2]; see fake_camera.py) at random spots and headings, clear of walls, the start and each
+other. Some end up mid-corridor, leaving the robot a tight gap: placement on the day is unknown.
 """
 import math
 import os
@@ -26,6 +30,9 @@ WALL_T = 0.03              # true wall thickness, m
 MARGIN = 0.6               # unknown border around the maze, m
 POST = 0.08                # post side, m
 START_CLEARANCE = 0.16     # start at least this far from walls, m
+BOX_CLEARANCE = 0.12       # box centre at least this far from walls (box half-diagonal 0.071), m
+BOX_SPACING = 0.5          # box centres at least this far from each other and from the start, m
+ROBOT_CLEARANCE = 0.13     # robot centre this far from walls and boxes (navigation_node's clearance), m
 
 
 def _carve_maze(nx, ny, rng, extra_open):
@@ -89,6 +96,41 @@ def _erode(mask, r):
             if dx * dx + dy * dy <= r * r:
                 out &= _shift(mask, dy, dx)
     return out
+
+
+def _reach(drivable, x, y):
+    """Cells of drivable connected (4-way) to cell (x, y)."""
+    out = np.zeros_like(drivable)
+    if not drivable[y, x]:
+        return out
+    out[y, x] = True
+    while True:
+        grown = (out | _shift(out, 1, 0) | _shift(out, -1, 0) | _shift(out, 0, 1) | _shift(out, 0, -1)) & drivable
+        if grown.sum() == out.sum():
+            return out
+        out = grown
+
+
+def _viewable(reach, solid, origin, bx, by, face_yaw):
+    """Can the patrol read an ID (on the faces at face_yaw and face_yaw + 180 deg) the way
+    mission_runner looks: a reachable spot with room, 0.30-0.40 m from the box centre and up to
+    45 deg off a face's normal, with nothing between it and the face?"""
+    ox, oy = origin
+    room = _erode(~solid, int(math.ceil(0.15 / RES)))
+    for face in (face_yaw, face_yaw + math.pi):
+        fx, fy = bx + 0.05 * math.cos(face), by + 0.05 * math.sin(face)
+        for off in np.radians(np.arange(-45, 46, 15)):
+            for dist in (0.30, 0.35, 0.40):
+                a = face + off
+                px, py = fx + (dist - 0.05) * math.cos(a), fy + (dist - 0.05) * math.sin(a)
+                gx, gy = int((px - ox) / RES), int((py - oy) / RES)
+                if not (reach[gy, gx] and room[gy, gx]):
+                    continue
+                ts = np.linspace(0.0, 1.0, 40)[:-3]   # up to ~2 cm from the face
+                lx, ly = ((px + ts * (fx - px) - ox) / RES).astype(int), ((py + ts * (fy - py) - oy) / RES).astype(int)
+                if not solid[ly, lx].any():
+                    return True
+    return False
 
 
 def _write_map(path_base, occupied, free, origin, free_thresh):
@@ -176,8 +218,40 @@ def generate(seed, out_dir):
     k = int(rng.integers(len(xs)))
     start = (ox + (xs[k] + 0.5) * RES, oy + (ys[k] + 0.5) * RES, float(rng.uniform(-math.pi, math.pi)))
 
+    # ---- Tag boxes ----
+    ok = _erode(world_free, int(math.ceil(BOX_CLEARANCE / RES)))
+    ys, xs = np.nonzero(ok)
+    boxes = []
+    # Where the robot's centre can go, from the start: a box must not cut any of it off (a box in
+    # a narrow corridor blocks it, as nothing gets past) and must have room around it to be seen.
+    gy, gx = np.mgrid[0:gh, 0:gw]
+    cx0, cy0 = int((start[0] - ox) / RES), int((start[1] - oy) / RES)
+    solid = ~world_free
+    reach = _reach(_erode(~solid, int(math.ceil(ROBOT_CLEARANCE / RES))), cx0, cy0)
+    for k in rng.permutation(len(xs)):
+        bx, by = ox + (xs[k] + 0.5) * RES, oy + (ys[k] + 0.5) * RES
+        if all(math.hypot(bx - px, by - py) >= BOX_SPACING for px, py in [start[:2]] + [b[:2] for b in boxes]):
+            near = np.hypot(ox + (gx + 0.5) * RES - bx, oy + (gy + 0.5) * RES - by)
+            with_box = _reach(_erode(~(solid | (near <= 0.071)), int(math.ceil(ROBOT_CLEARANCE / RES))), cx0, cy0)
+            lost = reach & ~with_box & (near > 0.071 + ROBOT_CLEARANCE + 2 * RES)
+            yaw = float(rng.uniform(0, 360))
+            if lost.any() or not all(_viewable(with_box, solid | (near <= 0.071), (ox, oy), bx, by,
+                                               math.radians(yaw) + k * math.pi / 2) for k in (0, 1)):
+                continue
+            solid |= near <= 0.071
+            reach = with_box
+            boxes.append((bx, by, yaw))
+        if len(boxes) == 4:
+            break
+    boxes_yaml = os.path.join(out_dir, 'boxes.yaml')
+    with open(boxes_yaml, 'w') as f:
+        f.write('boxes:\n')
+        for n, (bx, by, yaw) in enumerate(boxes):
+            a, b = 2 * n + 1, 2 * n + 2
+            f.write(f'  - {{x: {bx:.3f}, y: {by:.3f}, yaw: {yaw:.0f}, faces: [{a}, {b}, {a}, {b}]}}\n')
+
     return {
-        'world_yaml': world_yaml, 'saved_yaml': saved_yaml, 'start': start,
+        'world_yaml': world_yaml, 'saved_yaml': saved_yaml, 'boxes_yaml': boxes_yaml, 'start': start,
         'info': f'{nx}x{ny} cells of {cell:.2f} m, {posts} posts, bend {amp * RES * 100:.1f} cm',
     }
 
@@ -189,4 +263,5 @@ if __name__ == '__main__':
     print(m['info'])
     print('world:', m['world_yaml'])
     print('saved:', m['saved_yaml'])
+    print('boxes:', m['boxes_yaml'])
     print('start: x=%.3f y=%.3f theta=%.3f' % m['start'])

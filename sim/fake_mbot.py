@@ -8,8 +8,17 @@ publishes what the real robot publishes:
 
   /odom                  nav_msgs/Odometry   odom -> base_footprint (with drift)
   /tf                    odom -> base_footprint
-  /tf_static             base_footprint -> base_link -> lidar_link (same as the real URDF)
+  /tf_static             base_footprint -> base_link -> lidar_link, base_link -> camera
+                         (same as the real URDF)
   /scan                  sensor_msgs/LaserScan in lidar_link, 1080 rays, 10 Hz
+
+With tags_yaml (tag boxes, see fake_camera.py), also what the camera + apriltag_ros publish:
+
+  /detections            apriltag_msgs/AprilTagDetectionArray, 10 Hz
+  /tf                    camera -> tagCustom48h12:<id>, for each tag read
+
+The boxes are solid for the robot's body (BUMP ... hit box 1/2) but, as on the real robot,
+below the lidar: they are not in /scan.
 
 The real lidar is mounted rotated 180 deg (lidar_link yaw = pi) and its scan
 angles are in that frame; the fake one does the same, so slam_node sees data
@@ -17,9 +26,12 @@ laid out exactly as on the robot.
 
 Extra topics for checking your work (not on the real robot):
 
-  /sim/true_pose         geometry_msgs/PoseStamped  ground truth, in SLAM's "map" frame
+  /sim/true_pose         geometry_msgs/PoseStamped  ground truth, in SLAM's "map" frame (the start,
+                         or frame_x/frame_y/frame_theta)
   /sim/true_path         nav_msgs/Path              ground-truth trajectory
   /sim/world_map         nav_msgs/OccupancyGrid     the real maze, in SLAM's "map" frame
+  /sim/boxes             visualization_msgs/MarkerArray  tag boxes (tag faces green while the
+                         camera reads them) and the camera's field of view, with tags_yaml
 
 SLAM's map frame starts where the robot starts, so the ground truth is
 published relative to the start pose. If SLAM is working, /map lines up with
@@ -28,6 +40,7 @@ published relative to the start pose. If SLAM is working, /map lines up with
 Run (from the workspace root, inside the container):
   python3 sim/fake_mbot.py
   python3 sim/fake_mbot.py --ros-args -p map_yaml:=mbot_nav/maps/maze2.yaml
+  python3 sim/fake_mbot.py --ros-args -p map_yaml:=sim/worlds/event2.yaml -p tags_yaml:=sim/worlds/event2_boxes.yaml
 """
 
 import collections
@@ -51,12 +64,14 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy, HistoryPolicy
 
-from geometry_msgs.msg import Twist, TransformStamped, PoseStamped
+from geometry_msgs.msg import Twist, TransformStamped, PoseStamped, Point
 from nav_msgs.msg import Odometry, Path, OccupancyGrid
 from sensor_msgs.msg import LaserScan
 from tf2_ros import TransformBroadcaster, StaticTransformBroadcaster
+from visualization_msgs.msg import Marker, MarkerArray
 
 from fake_mbot_core import World, DiffDrive, wrap
+import fake_camera
 
 DEFAULT_MAP = os.path.normpath(os.path.join(
     os.path.dirname(os.path.abspath(__file__)), '..', 'mbot_nav', 'maps', 'maze1.yaml'))
@@ -97,6 +112,7 @@ class FakeMBot(Node):
         self.scan_every = max(1, round(self.physics_hz / p('scan_rate', 10.0).value))
         seed = p('seed', -1).value
         unknown_is_wall = p('unknown_is_wall', True).value
+        tags_yaml = p('tags_yaml', '').value                     # tag boxes (fake_camera.py); '' = none
         # Real lidar: one sweep takes time, so while the robot moves each ray is measured
         # from a slightly different pose. slam_node deskews for that, so an instantaneous
         # scan (lidar_sweep False) gets "corrected" into a distorted one.
@@ -112,8 +128,10 @@ class FakeMBot(Node):
             raise SystemExit(f'[fake_mbot] map_yaml not found: {map_yaml}')
 
         self.world = World(map_yaml, unknown_is_wall=unknown_is_wall)
+        self.boxes = fake_camera.load_boxes(tags_yaml)
+        self.solid = fake_camera.SolidBoxes(self.world, self.boxes)   # what the body bumps into
         sx, sy, sth = start
-        if not bool(self.world.is_free(sx, sy)) or self.world.collides(sx, sy, self.radius):
+        if not bool(self.world.is_free(sx, sy)) or self.solid.collides(sx, sy, self.radius):
             raise SystemExit(
                 f'[fake_mbot] Start pose ({sx:.2f}, {sy:.2f}) is not in free space with '
                 f'{self.radius:.2f} m clearance in {map_yaml}. Pick another with '
@@ -123,7 +141,10 @@ class FakeMBot(Node):
         self.robot = DiffDrive(sx, sy, sth, max_v, max_w, max_accel, max_alpha,
                                odom_v_noise, odom_w_noise, self.rng, gyro_bias)
         self.robot.fork = fork
-        self.start = start
+        # The "map" frame for the truth topics: the start, where SLAM's map begins. Level 3 starts
+        # elsewhere on a Level 1 map: frame_* = the Level 1 start.
+        frame = [p(f'frame_{k}', float('nan')).value for k in ('x', 'y', 'theta')]
+        self.start = start if any(math.isnan(v) for v in frame) else tuple(frame)
 
         n = SCAN_RAYS
         self.angle_min, self.angle_max = -math.pi, math.pi
@@ -139,6 +160,11 @@ class FakeMBot(Node):
                              durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
         self.world_map_pub = self.create_publisher(OccupancyGrid, '/sim/world_map', latched)
+        if self.boxes:
+            from apriltag_msgs.msg import AprilTagDetection, AprilTagDetectionArray
+            self.det_types = (AprilTagDetection, AprilTagDetectionArray)
+            self.det_pub = self.create_publisher(AprilTagDetectionArray, '/detections', 10)
+            self.boxes_pub = self.create_publisher(MarkerArray, '/sim/boxes', 10)
         self.tf_pub = TransformBroadcaster(self)
         self.static_tf_pub = StaticTransformBroadcaster(self)
 
@@ -160,7 +186,8 @@ class FakeMBot(Node):
         self.get_logger().info(
             f'Fake MBot up: map {os.path.relpath(map_yaml)}, start ({sx:.2f}, {sy:.2f}, '
             f'{math.degrees(sth):.0f} deg), radius {self.radius:.2f} m'
-            f'{" + forklift" if fork else ""}. Listening on /cmd_vel.')
+            f'{" + forklift" if fork else ""}'
+            f'{f", {len(self.boxes)} tag boxes" if self.boxes else ""}. Listening on /cmd_vel.')
 
     # ---------------------------------------------------------------- inputs
     def on_cmd_vel(self, msg):
@@ -178,11 +205,13 @@ class FakeMBot(Node):
         if self.last_cmd_time is not None and now_wall - self.last_cmd_time > self.cmd_timeout:
             self.robot.set_cmd(0.0, 0.0)
 
-        self.robot.step(dt, self.world, self.radius)
+        self.robot.step(dt, self.solid, self.radius)
         if self.robot.bumped:
             self.bump_count += 1
+            near = self.solid.boxes_touching(self.robot.x, self.robot.y, self.radius + 0.02)
+            what = 'box ' + ', '.join(near) if near else 'a wall'
             self.get_logger().warn(
-                f'BUMP: robot ({self.robot.bumped_part}) hit a wall at true pose {self.true_in_start_frame_str()} '
+                f'BUMP: robot ({self.robot.bumped_part}) hit {what} at true pose {self.true_in_start_frame_str()} '
                 f'(total {self.bump_count} physics steps in contact). '
                 f'Planner clearance or controller tracking is too tight.',
                 throttle_duration_sec=1.0)
@@ -200,6 +229,8 @@ class FakeMBot(Node):
             # so the odom TF published just above is what slam_node looks up for its end.
             self.publish_scan(now)
             self.publish_truth(stamp)
+            if self.boxes:
+                self.publish_camera(stamp)
 
     # --------------------------------------------------------------- outputs
     def publish_static_tf(self):
@@ -215,7 +246,105 @@ class FakeMBot(Node):
             (t.transform.rotation.x, t.transform.rotation.y,
              t.transform.rotation.z, t.transform.rotation.w) = yaw_to_quat(yaw)
             tfs.append(t)
+        t = TransformStamped()
+        t.header.stamp = stamp
+        t.header.frame_id = 'base_link'
+        t.child_frame_id = 'camera'
+        t.transform.translation.x = fake_camera.CAM_X
+        t.transform.translation.z = fake_camera.CAM_Z
+        (t.transform.rotation.x, t.transform.rotation.y,
+         t.transform.rotation.z, t.transform.rotation.w) = fake_camera.CAM_QUAT
+        tfs.append(t)
         self.static_tf_pub.sendTransform(tfs)
+
+    def publish_camera(self, stamp):
+        """What apriltag_ros publishes: a /detections entry and TF camera -> tag for each tag read."""
+        Detection, DetectionArray = self.det_types
+        msg = DetectionArray()
+        msg.header.stamp = stamp
+        msg.header.frame_id = 'camera'
+        tfs = []
+        r = self.robot
+        for tag_id, (x, y, z), q, corners in fake_camera.visible_tags(
+                self.boxes, self.world, *fake_camera.camera_pose(r.x, r.y, r.theta), self.rng):
+            det = Detection()
+            det.family = 'tagCustom48h12'
+            det.id = tag_id
+            det.decision_margin = 100.0
+            det.centre.x = sum(c[0] for c in corners) / 4
+            det.centre.y = sum(c[1] for c in corners) / 4
+            for k, (u, v) in enumerate(corners):
+                det.corners[k].x, det.corners[k].y = u, v
+            msg.detections.append(det)
+            t = TransformStamped()
+            t.header.stamp = stamp
+            t.header.frame_id = 'camera'
+            t.child_frame_id = f'tagCustom48h12:{tag_id}'
+            t.transform.translation.x, t.transform.translation.y, t.transform.translation.z = x, y, z
+            (t.transform.rotation.x, t.transform.rotation.y,
+             t.transform.rotation.z, t.transform.rotation.w) = q
+            tfs.append(t)
+        self.det_pub.publish(msg)
+        if tfs:
+            self.tf_pub.sendTransform(tfs)
+        self.publish_box_markers(stamp, {d.id for d in msg.detections})
+
+    def to_start_frame(self, x, y, yaw):
+        """World pose -> the start pose's frame (= SLAM's map frame)."""
+        sx, sy, sth = self.start
+        c, s = math.cos(-sth), math.sin(-sth)
+        return c * (x - sx) - s * (y - sy), s * (x - sx) + c * (y - sy), yaw - sth
+
+    def publish_box_markers(self, stamp, seen):
+        """RViz: each box, its tag faces (green while read) and IDs, and the camera's view."""
+        def marker(ns, mid, mtype, frame='map'):
+            m = Marker()
+            m.header.stamp, m.header.frame_id = stamp, frame
+            m.ns, m.id, m.type, m.action = ns, mid, mtype, Marker.ADD
+            return m
+
+        def place(m, x, y, z, yaw):
+            m.pose.position.x, m.pose.position.y, m.pose.position.z = x, y, z
+            (m.pose.orientation.x, m.pose.orientation.y,
+             m.pose.orientation.z, m.pose.orientation.w) = yaw_to_quat(yaw)
+
+        arr = MarkerArray()
+        half = fake_camera.BOX_SIZE / 2
+        for k, b in enumerate(self.boxes):
+            m = marker('box', k, Marker.CUBE)
+            place(m, *self.to_start_frame(b.x, b.y, b.yaw)[:2], 0.059, self.to_start_frame(0, 0, b.yaw)[2])
+            m.scale.x = m.scale.y = fake_camera.BOX_SIZE
+            m.scale.z = 0.118
+            m.color.r, m.color.g, m.color.b, m.color.a = 0.6, 0.4, 0.2, 0.9
+            arr.markers.append(m)
+            for side, (tag_id, face) in enumerate(b.tags):
+                a = b.yaw + face
+                fx, fy, fyaw = self.to_start_frame(b.x + (half + 0.002) * math.cos(a),
+                                                   b.y + (half + 0.002) * math.sin(a), a)
+                m = marker('tag', 4 * k + side, Marker.CUBE)
+                place(m, fx, fy, fake_camera.TAG_HEIGHT, fyaw)
+                m.scale.x, m.scale.y, m.scale.z = 0.004, 0.09, 0.09
+                on = tag_id in seen
+                m.color.r, m.color.g, m.color.b, m.color.a = (0.1, 1.0, 0.1, 1.0) if on else (0.9, 0.9, 0.9, 1.0)
+                arr.markers.append(m)
+                lx, ly, _ = self.to_start_frame(b.x + 0.13 * math.cos(a), b.y + 0.13 * math.sin(a), a)
+                m = marker('label', 4 * k + side, Marker.TEXT_VIEW_FACING)
+                place(m, lx, ly, 0.2, 0.0)
+                m.text, m.scale.z = str(tag_id), 0.08
+                m.color.r = m.color.g = m.color.b = m.color.a = 1.0
+                arr.markers.append(m)
+        # Camera field of view and range, in base_link
+        m = marker('camera', 0, Marker.LINE_STRIP, 'base_link')
+        hf = math.atan2(fake_camera.WIDTH / 2, fake_camera.FX)
+        pts = [(fake_camera.CAM_X, 0.0)] + [
+            (fake_camera.CAM_X + fake_camera.MAX_RANGE * math.cos(t), fake_camera.MAX_RANGE * math.sin(t))
+            for t in np.linspace(-hf, hf, 12)] + [(fake_camera.CAM_X, 0.0)]
+        m.points = [Point(x=float(x), y=float(y), z=0.07) for x, y in pts]
+        m.scale.x = 0.01
+        m.color.r, m.color.g, m.color.b, m.color.a = 1.0, 0.85, 0.1, 0.8
+        m.pose.orientation.w = 1.0
+        arr.markers.append(m)
+        self.boxes_pub.publish(arr)
 
     def publish_odom(self, stamp):
         r = self.robot

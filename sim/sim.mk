@@ -12,10 +12,10 @@ SIM_DOCKER := docker run -it --rm --net=host \
   --user $$(id -u):$$(id -g) -e HOME=/tmp \
   -v $(CURDIR):/ws -w /ws
 
-.PHONY: sim-build sim sim-explore sim-e2l1 sim-initial-localization
+.PHONY: sim-build sim sim-explore sim-e2l1 sim-e2l2 sim-e2l3 sim-initial-localization
 
 sim-build: image
-	$(SIM_DOCKER) $(IMAGE) bash -c 'colcon build --packages-up-to mbot_nav mbot_slam'
+	$(SIM_DOCKER) $(IMAGE) bash -c 'colcon build --packages-up-to mbot_nav mbot_slam mbot_competition'
 
 # Shell in the sim container; run nodes yourself (one per `make shell`).
 sim: sim-build
@@ -28,9 +28,35 @@ sim-explore: sim-build
 	$(SIM_DOCKER) --name $(CONTAINER) $(IMAGE) bash -c 'source install/setup.bash && ros2 launch sim/explore_sim.launch.py map:=$(SIM_MAP) fork:=$(SIM_FORK)'
 
 # Event 2 Level 1 (exploration): the same stack event2.launch.py starts in its default mode
-# (mbot_nav exploration.launch.py: slam, navigation, controller, exploration_node), with the
-# fake MBot instead of the hardware. Map: SIM_MAP=maze2. Ctrl-C to stop.
-sim-e2l1: sim-explore
+# (slam, navigation, controller, exploration_node), with the fake MBot instead of the hardware,
+# tag boxes and the simulated camera. RViz shows the boxes (tag faces green while the camera
+# reads them) and the camera's view. Ctrl-C to stop.
+#   make sim-e2l1             the real Event 2 arena (sim/worlds/event2) with 4 boxes
+#   make sim-e2l1 ARENA=7     random arena 7 with 4 random boxes (sim/random_maze.py 7)
+sim-e2l1: sim-build
+	xhost +local: >/dev/null
+	$(SIM_DOCKER) --name $(CONTAINER) $(IMAGE) bash -c 'source install/setup.bash && \
+	  if [ -n "$(ARENA)" ]; then \
+	    read X Y TH <<< $$(python3 sim/random_maze.py $(ARENA) /tmp/arena | grep "^start:" | sed "s/[a-z:=]//g") && \
+	    ros2 launch sim/explore_sim.launch.py map:=/tmp/arena/world.yaml tags:=/tmp/arena/boxes.yaml \
+	      start_x:=$$X start_y:=$$Y start_theta:=$$TH; \
+	  else \
+	    ros2 launch sim/explore_sim.launch.py map:=sim/worlds/event2.yaml tags:=sim/worlds/event2_boxes.yaml; \
+	  fi'
+
+# Event 2 Levels 2 and 3, the way they run on the robot: Level 1 explores and saves the map and
+# tag survey (sim_runs/event2/, or sim_runs/event2_arenaN/), then everything restarts with that
+# map for the patrol (Level 2, from the start) or the recovery (Level 3, robot placed elsewhere).
+# A Level 1 already saved there is reused; FRESH=1 explores again. RViz throughout. Ctrl-C to stop.
+#   make sim-e2l2                       Level 2 in the Event 2 arena
+#   make sim-e2l3                       Level 3 from a random free spot (SEED=n: repeatable)
+#   make sim-e2l3 START="1.39 0.01 0.34"  Level 3 from this pose (world frame; a spot where the
+#                                         lidar fits two places, so it turns to find a tag)
+#   make sim-e2l2 ARENA=7               random arena 7 instead
+sim-e2l2 sim-e2l3: sim-build
+	xhost +local: >/dev/null
+	$(SIM_DOCKER) -e FRESH=$(FRESH) -e START="$(START)" -e SEED=$(SEED) --name $(CONTAINER) $(IMAGE) \
+	  bash -c 'source install/setup.bash && sim/event2_sim.sh $(subst sim-e2l,,$@) $(ARENA)'
 
 # Global (initial) localization on random mazes: each trial makes a new maze, starts the fake
 # MBot at a random pose and checks the pose localization_node finds with no '2D Pose Estimate'.

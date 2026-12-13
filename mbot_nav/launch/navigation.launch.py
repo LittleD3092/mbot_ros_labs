@@ -13,6 +13,9 @@ def generate_launch_description():
 
     # true: no start pose given, localization_node finds it by searching the map (Event 2 Level 3)
     global_init_arg = DeclareLaunchArgument('global_init', default_value='false')
+    # Map for navigation_node (localization always uses /map). Event 2 passes /map_nav
+    # (mbot_competition tag_mapper: /map plus the tag boxes the lidar can't see).
+    map_topic_arg = DeclareLaunchArgument('map_topic', default_value='/map')
 
     map_file_path = PathJoinSubstitution([
         get_package_share_directory('mbot_nav'),
@@ -50,7 +53,8 @@ def generate_launch_description():
         executable='navigation_node',
         name='navigation_node',
         output='screen',
-        parameters=[{'pose_source': 'tf'}]
+        parameters=[{'pose_source': 'tf'}],
+        remappings=[('/map', LaunchConfiguration('map_topic'))],
     )
 
     controller_node = Node(
@@ -58,12 +62,21 @@ def generate_launch_description():
         executable='controller_node',
         name='controller_node',
         output='screen',
-        parameters=[{'use_localization': True}]
+        parameters=[{'use_localization': True,
+                     'use_wall_map': ParameterValue(LaunchConfiguration('use_wall_map'), value_type=bool),
+                     'stop_at_corners': ParameterValue(LaunchConfiguration('stop_at_corners'), value_type=bool)}],
+        remappings=[('/map', LaunchConfiguration('map_topic'))],   # near-wall lookahead on the planner's map
     )
 
     return LaunchDescription([
         map_name_arg,
         global_init_arg,
+        map_topic_arg,
+        # Event 2 controller behaviour, off for everything else (Event 3 and the labs)
+        DeclareLaunchArgument('use_wall_map', default_value='false',
+                              description='controller: shorter lookahead near walls'),
+        DeclareLaunchArgument('stop_at_corners', default_value='false',
+                              description='controller: stop and turn at sharp corners'),
         map_server,
         lifecycle_manager,
         localization_node,

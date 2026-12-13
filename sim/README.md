@@ -10,10 +10,12 @@ mounted backwards (yaw = π). Your `slam_node`, `navigation_node`,
 ## Quick start (from the host)
 
 ```bash
-make sim-explore                 # maze1, RViz, full exploration stack
+make sim-explore                 # final_map, RViz, full exploration stack
 make sim-explore SIM_MAP=maze2   # another map from mbot_nav/maps
 make sim-explore SIM_FORK=true   # with the forklift: it can hit walls (BUMP warnings)
 make sim-e2l1                    # Event 2 Level 1: same as sim-explore (same nodes as event2.launch.py)
+make sim-e2l2                    # Event 2 Level 2: Level 1 (saved to sim_runs/event2), then the patrol
+make sim-e2l3                    # Event 2 Level 3: Level 1, then recovery from a random spot (START="x y theta")
 make shell                       # another terminal in the same container
 ```
 
@@ -81,6 +83,28 @@ Maps and logs: `sim_runs/initial_localization/<seed>/trial_<n>/`.
 | `lidar_sweep_time` | `0.0814` | sweep duration, s (measured on the real robot) |
 | `seed` | `-1` | fixed seed = repeatable run |
 | `max_v`, `max_w` | `0.8`, `4.0` | velocity limits |
+| `tags_yaml` | `''` | tag boxes and camera (below); empty = none |
+
+## Tag boxes and camera (Event 2, Event 3)
+
+```bash
+python3 sim/fake_mbot.py --ros-args -p map_yaml:=sim/worlds/event2.yaml -p tags_yaml:=sim/worlds/event2_boxes.yaml
+```
+
+`sim/worlds/event2.yaml` is the real Event 2 arena (our Level 1 map); `event2_boxes.yaml` puts
+four 10 cm tag boxes in it, each with two IDs on alternate sides (1/2/1/2, 3/4/3/4,
+5/6/5/6, 7/8/7/8), like the competition boxes. The fake
+robot then also publishes what the camera and `apriltag_ros` do on the robot: `/detections`
+and the TF `camera -> tagCustom48h12:<id>` for each tag it can read, plus the static
+`base_link -> camera` from the real URDF.
+
+What it reads, as measured on the robot (`mbot_rosbags` tag_check, 2026-12-12): tags up to
+1.0 m away, within the 59 deg field of view, turned at most 60 deg from facing the camera,
+the whole tag in the image, and not behind a wall or another box. Noise: 3 mm, 1 deg.
+
+The boxes (11.8 cm with the pallet) are below the lidar, so they're not in `/scan`, but
+they stop the robot's body: `BUMP: robot (body) hit box 1/2`. Self-check:
+`python3 sim/test_fake_camera.py`. Numbers and the boxes file format: `sim/fake_camera.py`.
 
 ## Lidar sweep
 
@@ -94,6 +118,7 @@ during turns, its heading drifts by 10-20 degrees, and walls get mapped twice.
 ## What it doesn't model
 
 Wheel slip on the real floor, the MBot's real motor response, and
-anything that isn't in the saved map (people, chair legs). Passing in sim
+anything that isn't in the saved map (people, chair legs). Boxes don't move when bumped
+(the real ones are light and get pushed), and the camera has no motion blur or lighting. Passing in sim
 means the logic works. It doesn't guarantee the tuning works on the real
 robot.

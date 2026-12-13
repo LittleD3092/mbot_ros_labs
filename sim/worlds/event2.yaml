@@ -1,0 +1,9 @@
+# Event 2 arena: the real Level 1 map (2026-12-11, competition_map_e2), as a sim world.
+# The robot started at (0, 0) facing +x, so start the fake MBot there (the default).
+image: event2.pgm
+mode: trinary
+resolution: 0.02
+origin: [-5, -5, 0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.196
