@@ -10,6 +10,7 @@
 #include "frontier_explorer.hpp"
 #include "obstacle_distance_grid.hpp"
 #include "utils.hpp"
+#include "std_msgs/msg/bool.hpp"
 
 #include <memory>
 #include <optional>
@@ -23,6 +24,7 @@ public:
     {
         // Publishers
         goal_pub_ = this->create_publisher<geometry_msgs::msg::PoseStamped>("/goal_pose", 10);
+        completion_pub_ = this->create_publisher<std_msgs::msg::Bool>("/exploration_complete", 10);
 
         // Subscriptions
         map_sub_ = this->create_subscription<nav_msgs::msg::OccupancyGrid>(
@@ -47,6 +49,7 @@ private:
 
     // Publishers
     rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr goal_pub_;
+    rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr completion_pub_;
 
     // Data
     nav_msgs::msg::OccupancyGrid::SharedPtr latest_map_;
@@ -63,6 +66,7 @@ private:
     // Exploration state
     std::optional<geometry_msgs::msg::Pose2D> origin_pose_;
     bool is_returning_ = false;
+    bool completion_published_ = false;
     int no_frontier_count_ = 0;       // Counter for consecutive "no frontier" results
     int no_frontier_retry_ = 10;      // Give it N retries before returning to origin
     double goal_reached_threshold_ = 0.15;
@@ -123,8 +127,19 @@ private:
         if (is_returning_) {
             double dx = robot_pose.x - origin_pose_->x;
             double dy = robot_pose.y - origin_pose_->y;
-            if (std::sqrt(dx * dx + dy * dy) <= goal_reached_threshold_) {
-                RCLCPP_INFO(this->get_logger(), "Returned to origin. Exploration complete.");
+
+            if (std::sqrt(dx * dx + dy * dy) <= goal_reached_threshold_
+                && !completion_published_) {
+
+                std_msgs::msg::Bool msg;
+                msg.data = true;
+                completion_pub_->publish(msg);
+
+                completion_published_ = true;
+
+                RCLCPP_INFO(
+                    this->get_logger(),
+                    "Returned to origin. Exploration complete.");
             }
             return;
         }

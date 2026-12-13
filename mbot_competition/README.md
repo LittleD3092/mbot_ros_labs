@@ -310,22 +310,109 @@ Verify the four patrol tag IDs, surveyed positions, and approach directions agai
 
 ## 5. Event 3 — Warehouse Challenge
 
-Launch the warehouse mission:
+Event 3 consists of two stages:
+
+1. Preliminary warehouse mapping (before the scored challenge).
+2. Autonomous warehouse pick-and-stack mission (during the scored challenge).
+
+### Stage 1: Preliminary Warehouse Mapping
+
+Before starting the scored warehouse challenge, map the warehouse area and save the map for reuse during Event 3.
+
+This step can be performed before the competition timer starts.
+
+**1. Start preliminary mapping**
 
 ```bash
-ros2 launch mbot_competition event3.launch.py
+ros2 launch mbot_competition event3_mapping.launch.py
 ```
 
-This launch starts the hardware, map-based localization/navigation, camera, and AprilTag detector required by the warehouse mission.
+This launch starts:
+- Robot hardware and LiDAR.
+- SLAM and navigation.
+- Autonomous frontier exploration.
+- Foxglove bridge for visualization.
 
-Before running:
+**2. Complete exploration**
 
-- Ensure the requested map exists in `mbot_nav/maps/`.
-- Verify camera calibration and AprilTag configuration.
-- Verify crate identities and source/target positions.
-- Verify approach poses and forklift geometry.
+Allow the robot to explore the warehouse and return to its starting position.
 
-**Important limitation:** Autonomous pick-and-stack execution requires verified crate identities, approach poses, and forklift geometry. The forklift service adapter alone is not a complete warehouse manipulation planner.
+The exploration node should report that exploration is complete.
+
+**3. Save the warehouse map**
+
+The intended map output is:
+
+```text
+mbot_nav/maps/event3_warehouse_map.yaml
+mbot_nav/maps/event3_warehouse_map.pgm
+```
+
+Verify that both files exist:
+
+```bash
+ls -lh ~/mbot_ros_labs/src/mbot_nav/maps/event3_warehouse_map.*
+```
+
+**4. Build the workspace**
+
+After saving the map, rebuild the competition workspace so the map is available to installed launch files:
+
+```bash
+cd ~/mbot_ros_labs
+source /opt/ros/jazzy/setup.bash
+source ~/mbot_ws/install/setup.bash
+colcon build --symlink-install
+```
+
+### Stage 2: Autonomous Warehouse Mission
+
+Once the preliminary map has been saved and verified, prepare the warehouse mission.
+
+**1. Configure the mission**
+
+Before running, verify:
+
+- The warehouse map exists in `mbot_nav/maps/`.
+- Camera calibration is correct.
+- AprilTag family, IDs, and physical sizes match the official competition tags.
+- Crate identities and source/target positions are surveyed.
+- Approach poses and forklift geometry are verified.
+- Four crate pairs are configured in `competition.yaml`.
+
+**2. Start the Event 3 warehouse mission**
+
+Open a new terminal and source both workspaces:
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source ~/mbot_ws/install/setup.bash
+source ~/mbot_ros_labs/install/setup.bash
+```
+
+Launch the warehouse mission using the saved map:
+
+```bash
+ros2 launch mbot_competition event3.launch.py \
+  map_name:=event3_warehouse_map
+```
+
+This launch starts the hardware, map-based localization and navigation, camera, AprilTag detector, and warehouse mission runner.
+
+**3. Expected warehouse operation**
+
+The mission is designed to:
+
+- Locate the four green crates using their AprilTag IDs.
+- Navigate to the forklift-accessible side of each crate.
+- Lift each green crate.
+- Navigate to its matching red destination crate.
+- Lower and stack the crate.
+- Repeat for all four crate pairs.
+
+**Important limitation:** Autonomous pick-and-stack execution requires verified crate identities, surveyed approach poses, and forklift geometry. The forklift service adapter alone is not a complete warehouse manipulation planner.
+
+Preliminary mapping and the scored warehouse mission are separate runs. Do not start the scored mission until the map and all mission configurations have been verified. Test the complete operation in a controlled environment before competition use.
 
 ---
 

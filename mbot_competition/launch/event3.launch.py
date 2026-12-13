@@ -36,6 +36,7 @@ def generate_launch_description():
         ),
         launch_arguments={
             'map_name': map_name,
+            'global_init': 'true',
         }.items(),
     )
 
@@ -55,8 +56,10 @@ def generate_launch_description():
         name='mbot_competition_mission',
         output='screen',
         parameters=[
-            config,
-            {'mode': 'event3_warehouse'},
+            {
+                'config': config,
+                'mode': 'event3_warehouse',
+            },
         ],
     )
 
