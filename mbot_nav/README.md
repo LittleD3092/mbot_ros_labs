@@ -16,12 +16,12 @@ Controllers subscribes to `/waypoints`, publishes `/cmd_vel`.
 1. Select controllers in `controller_node.cpp`
     ```cpp
     // To switch controllers, change the include and the type of controller_ below.
-    #include "controllers/rtr_controller.hpp"
-    // #include "controllers/pure_pursuit_controller.hpp"
+    // #include "controllers/rtr_controller.hpp"
+    #include "controllers/pure_pursuit_controller.hpp"
     // #include "controllers/example_controller.hpp"
 
-    using Controller = RTRController;
-    // using Controller = PurePursuitController;
+    // using Controller = RTRController;
+    using Controller = PurePursuitController;
     // using Controller = ExampleController;
     ```
 2. Compile, then run the controller node (odom based)

@@ -12,7 +12,7 @@ from launch.actions import (
     TimerAction,
 )
 from launch.conditions import IfCondition
-from launch.event_handlers import OnProcessIO
+from launch.event_handlers import OnProcessExit, OnProcessIO
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import (
     LaunchConfiguration,
@@ -93,6 +93,22 @@ def generate_launch_description():
         condition=is_explore,
     )
 
+    # Level 1: reset odometry before SLAM, as event1.launch.py does. slam_node starts the map at
+    # the odometry pose, and Level 2 takes the map's (0, 0, 0) as the start. Gives up after 10 s.
+    reset_odom = ExecuteProcess(
+        cmd=['timeout', '10', 'ros2', 'service', 'call',
+             '/reset_odometry', 'std_srvs/srv/Trigger', '{}'],
+        name='reset_odometry',
+        output='screen',
+        condition=is_explore,
+    )
+
+    def explore_after_reset(event, _):
+        if event.returncode == 0:
+            return [exploration]
+        return [LogInfo(msg='ODOMETRY NOT RESET: Level 2 will start from the wrong pose unless '
+                            'odometry was already at 0. Exploring anyway.'), exploration]
+
     navigation = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             PathJoinSubstitution([
@@ -141,8 +157,8 @@ def generate_launch_description():
         name='mbot_competition_mission',
         output='screen',
         parameters=[
-            config,
             {
+                'config': config,   # a path: mission_runner reads it itself (not a ROS params file)
                 'mode': mode,
                 'tag_positions_file': tag_positions_file,
             },
@@ -226,7 +242,8 @@ def generate_launch_description():
 
         hardware,
         OpaqueFunction(function=make_bag_recorder),
-        exploration,
+        reset_odom,
+        RegisterEventHandler(OnProcessExit(target_action=reset_odom, on_exit=explore_after_reset)),
         navigation,
         vision,
         tag_mapper,

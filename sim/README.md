@@ -10,7 +10,7 @@ mounted backwards (yaw = π). Your `slam_node`, `navigation_node`,
 ## Quick start (from the host)
 
 ```bash
-make sim-explore                 # maze1, RViz, full exploration stack
+make sim-explore                 # final_map, RViz, full exploration stack
 make sim-explore SIM_MAP=maze2   # another map from mbot_nav/maps
 make sim-explore SIM_FORK=true   # with the forklift: it can hit walls (BUMP warnings)
 make sim-e2l1                    # Event 2 Level 1: same as sim-explore (same nodes as event2.launch.py)
