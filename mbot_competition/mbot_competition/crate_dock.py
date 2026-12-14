@@ -66,6 +66,10 @@ class CrateDock:
         self.face = None       # x, y, direction into the face, in odom
         self.last_stamp = node.get_clock().now().nanoseconds   # ignore sightings from before
         self.sightings, self.elsewhere = 0, None    # elsewhere: m, a tag seen too far from `near`
+        # Measured, m: how far right of the slots the fork ends up. Measure again after mounting the fork
+        if not node.has_parameter('fork_right'):
+            node.declare_parameter('fork_right', 0.0)
+        self.fork_right = node.get_parameter('fork_right').value
         self.limit = math.inf     # backing up: how far from the face at most
         if not hasattr(node, 'rear_scan'):                        # one subscription for all docks
             node.rear_scan = None
@@ -100,7 +104,7 @@ class CrateDock:
         self.sightings += 1
 
     def error(self):
-        """(distance to the face, m left of the line, heading off the line), or None."""
+        """(distance to the face, m the fork is left of the line, heading off the line), or None."""
         try:
             t = self.tf.lookup_transform(ODOM, BASE, rclpy.time.Time())
         except TransformException:
@@ -109,7 +113,7 @@ class CrateDock:
         yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
         dx, dy = t.transform.translation.x - self.face[0], t.transform.translation.y - self.face[1]
         c, s = math.cos(self.face[2]), math.sin(self.face[2])
-        return -(c * dx + s * dy), -s * dx + c * dy, wrap(yaw - self.face[2])
+        return -(c * dx + s * dy), -s * dx + c * dy - self.fork_right, wrap(yaw - self.face[2])
 
     def may_back(self, dist):
         """False once a wall is close behind. Remembers it: the lidar is blind closer than ~0.15 m."""

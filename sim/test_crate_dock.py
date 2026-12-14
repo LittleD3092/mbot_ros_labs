@@ -1,4 +1,4 @@
-"""Self-check for crate_dock on the fake MBot: python3 sim/test_crate_dock.py [runs]
+"""Self-check for crate_dock on the fake MBot: python3 sim/test_crate_dock.py [runs] [fork_right, m]
 (sourced workspace, its own ROS_DOMAIN_ID). Random starts ~0.35-0.55 m from a crate, up to 8 cm and
 12 deg off the line; checks where the robot really ended up against the crate's face."""
 import math, os, random, subprocess, sys, tempfile, time
@@ -8,6 +8,7 @@ from geometry_msgs.msg import PoseStamped
 
 SIM, STOP = os.path.dirname(os.path.abspath(__file__)), 0.15
 runs = int(sys.argv[1]) if len(sys.argv) > 1 else 10
+right = float(sys.argv[2]) if len(sys.argv) > 2 else 0.0     # the robot has to end up this far left
 d = tempfile.mkdtemp()
 open(f'{d}/w.pgm', 'wb').write(b'P5\n150 150\n255\n' + np.full((150, 150), 254, np.uint8).tobytes())
 open(f'{d}/w.yaml', 'w').write('image: w.pgm\nresolution: 0.02\norigin: [-1.5, -1.5, 0]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.196\n')
@@ -28,7 +29,7 @@ for i in range(runs):
         t = time.time()
         time.sleep(2)
         out = subprocess.run(['ros2', 'run', 'mbot_competition', 'crate_dock', '--ros-args', '-p', 'tag_id:=1',
-                              '-p', f'stop:={STOP}'], capture_output=True, text=True, timeout=90)
+                              '-p', f'stop:={STOP}', '-p', f'fork_right:={right}'], capture_output=True, text=True, timeout=90)
         t, log = time.time() - t - 2, out.stdout + out.stderr
         end = time.time() + 2           # past the poses queued while it drove
         while time.time() < end:
@@ -41,7 +42,7 @@ for i in range(runs):
     y = start[1] + math.sin(off) * p.position.x + math.cos(off) * p.position.y
     h = math.degrees(math.remainder(off + 2 * math.atan2(p.orientation.z, p.orientation.w), 2 * math.pi))
     ok = 'NOT DOCKED' not in log and 'DOCKED' in log and not bumps and \
-        abs(y) < 0.015 and abs(h) < 4 and abs(-0.05 - x - STOP) < 0.015
+        abs(y - right) < 0.015 and abs(h) < 4 and abs(-0.05 - x - STOP) < 0.015
     bad += not ok
     print(f'{"ok  " if ok else "FAIL"} start {back:.2f} m, {left * 100:+.1f} cm, {math.degrees(off):+.0f} deg -> '
           f'{(-0.05 - x) * 100:.1f} cm from the face, {y * 100:+.1f} cm, {h:+.1f} deg, '
