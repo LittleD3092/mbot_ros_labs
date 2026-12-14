@@ -214,6 +214,13 @@ private:
             return;
         }
 
+        // A lidar search takes ~1 s on the robot, so scans queue up meanwhile. Skip the old ones:
+        // they show the robot where (and facing the way) it was seconds ago.
+        if ((!have_initial_pose_ || particle_filter_->isGlobalLocalizing()) &&
+            (now() - rclcpp::Time(scan->header.stamp)).seconds() > 0.5) {
+            return;
+        }
+
         nav_msgs::msg::Odometry odom_msg;
         try {
             const rclcpp::Time scan_end_time = scan->header.stamp + rclcpp::Duration::from_seconds(scan->scan_time);

@@ -221,6 +221,47 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /wall_viewpoints
       Value: true
+    - Alpha: 1
+      Class: rviz_default_plugins/PointCloud2
+      Color: 255; 25; 0
+      Color Transformer: FlatColor
+      Decay Time: 0
+      Enabled: true
+      Name: Particles (localization)
+      Position Transformer: XYZ
+      Selectable: true
+      Size (m): 0.015
+      Size (Pixels): 3
+      Style: Flat Squares
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /particle_cloud
+      Use Fixed Frame: true
+      Use rainbow: true
+      Value: true
+    - Alpha: 1
+      Arrow Length: 0.2
+      Axes Length: 0.3
+      Axes Radius: 0.01
+      Class: rviz_default_plugins/PoseArray
+      Color: 255; 0; 200
+      Enabled: true
+      Head Length: 0.07
+      Head Radius: 0.04
+      Name: Possible poses (lidar search)
+      Shaft Length: 0.13
+      Shaft Radius: 0.015
+      Shape: Arrow (Flat)
+      Topic:
+        Depth: 1
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /global_candidates
+      Value: true
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48

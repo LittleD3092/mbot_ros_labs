@@ -261,7 +261,7 @@ def generate_launch_description():
         wall_checker,
 
         TimerAction(
-            period=20.0,
+            period=8.0,   # s: map, lidar, camera and tag boxes were up after ~6 s on the robot
             actions=[mission],
         ),
         save_map_when_explored,

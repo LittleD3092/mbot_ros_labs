@@ -15,6 +15,7 @@ from nav_msgs.msg import OccupancyGrid
 from rclpy.qos import QoSProfile, DurabilityPolicy
 from mbot_interfaces.msg import Pose2DArray
 from geometry_msgs.msg import Pose2D
+from sensor_msgs.msg import LaserScan
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformListener, TransformException
 from apriltag_msgs.msg import AprilTagDetectionArray
@@ -67,7 +68,9 @@ class CompetitionMission(Node):
         self.goal_pub = self.create_publisher(PoseStamped, self.goal_topic, 10)
         # Goal reached: within these of the goal (exploration_node uses 0.15 m too)
         self.goal_tolerance = float(self.mission.get('goal_tolerance_m', 0.15))
-        self.yaw_tolerance = float(self.mission.get('goal_yaw_tolerance_rad', 0.2))
+        # controller_node turns to within 0.05 rad. 0.2 here ended every goal ~11 deg short, so the
+        # 360 at a tag started off target
+        self.yaw_tolerance = float(self.mission.get('goal_yaw_tolerance_rad', 0.1))
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.cmd_pub = self.create_publisher(Twist, self.cmd_vel_topic, 10)
@@ -344,14 +347,15 @@ class CompetitionMission(Node):
         t = tf.transform.translation
         return math.sqrt(t.x * t.x + t.y * t.y + t.z * t.z), t.x
 
-    def _rotate_360(self):
+    def _rotate_360(self, yaw):
+        """Once around, from and back to `yaw` (facing the tag)."""
         # Four 90-degree heading goals on the spot: controller_node publishes /cmd_vel all the
         # time, so publishing it from here would fight it.
         pose = self._current_pose()
         if pose is None:
             return False
         self.get_logger().info('Performing 360-degree inspection rotation')
-        return all(self._send_goal(pose['x'], pose['y'], wrap_angle(pose['yaw'] + k * math.pi / 2))
+        return all(self._send_goal(pose['x'], pose['y'], wrap_angle(yaw + k * math.pi / 2))
                    for k in (1, 2, 3, 4))
 
     def _set_start_pose(self):
@@ -418,7 +422,7 @@ class CompetitionMission(Node):
                 self.get_logger().info(
                     f'At tag {tag_id}: in view, {d:.2f} m from the camera (rule: 0.50), '
                     f'{abs(side) * 100:.0f} cm {"right" if side > 0 else "left"} of the image centre')
-            if not self._rotate_360():
+            if not self._rotate_360(yaw):
                 self.get_logger().error(f'Inspection rotation failed at tag {tag_id}')
                 all_reached = False
             self._pause(0.5)   # a short stop after the turn too
@@ -433,13 +437,20 @@ class CompetitionMission(Node):
         # Where the scan fits several places equally (a symmetric room, sim Event 2 world), it
         # waits and lists them on /global_candidates: a surveyed tag in view picks one.
         tags = self._load_tag_positions()  # fail now, not after localizing, if the patrol has no tags
-        self.candidates, self.candidates_at = [], 0.0
+        self.candidates, self.candidates_at, self.scan = [], 0.0, None
+        self.tag_seen = False
         self.create_subscription(PoseArray, '/global_candidates', self._candidates_cb, 10)
         init_pub = self.create_publisher(PoseWithCovarianceStamped, '/initialpose', 1)
         self.get_logger().info('Waiting for localization_node to find the start pose (lidar search)')
         # No tag in view: look around. Turn LOOK_TURN in place, stop, look; repeat. Safe without
         # a pose (no translation), and controller_node publishes nothing until localized.
+        # A full circle without any tag (all over ~1 m away): drive LOOK_DRIVE where the lidar is
+        # clear, then look again. The lidar can't see the boxes, but a near one would have shown a tag.
         LOOK_TURN, LOOK_SPEED, LOOK_WAIT = math.radians(45), 0.8, 2.5
+        LOOK_DRIVE, DRIVE_SPEED = 0.30, 0.15
+        self.create_subscription(LaserScan, '/scan', self._scan_cb, 10)
+        self.create_subscription(AprilTagDetectionArray, self.tag_topic, self._any_tag_cb, 10)
+        turns, drive_until = 0, 0.0   # turns since the last drive or tag
         placed = self._odom_yaw()   # to face the way it was placed again after looking around
         start = time.monotonic()
         deadline, sent, turn_until, still_since = start + self.max_runtime, 0.0, 0.0, start
@@ -455,6 +466,14 @@ class CompetitionMission(Node):
                     self._send_goal(p['x'], p['y'], wrap_angle(p['yaw'] - (turned - placed)))
                 return self._patrol()
             now = time.monotonic()
+            if self.tag_seen:
+                turns, self.tag_seen = 0, False
+            if now < drive_until:
+                ahead = Twist()
+                if self._clear_ahead(0.05):
+                    ahead.linear.x = DRIVE_SPEED
+                self.cmd_pub.publish(ahead)
+                continue
             if now < turn_until:
                 turn = Twist()
                 turn.angular.z = LOOK_SPEED
@@ -480,7 +499,13 @@ class CompetitionMission(Node):
             elif fresh and len(self.candidates) >= 2 and now - still_since > LOOK_WAIT:
                 self.get_logger().info('Lidar fits several places and no surveyed tag in view: turning to look',
                                        throttle_duration_sec=10.0)
-                turn_until = now + LOOK_TURN / LOOK_SPEED
+                if turns >= 8 and self._clear_ahead(LOOK_DRIVE):
+                    self.get_logger().info(f'No tag all around: driving {LOOK_DRIVE:.1f} m to look from there')
+                    turns, drive_until = 0, now + LOOK_DRIVE / DRIVE_SPEED
+                    turn_until = drive_until   # then stop and look, as after a turn
+                else:
+                    turns += 1
+                    turn_until = now + LOOK_TURN / LOOK_SPEED
         self.cmd_pub.publish(Twist())
         self.get_logger().error('Timeout waiting for the map->base transform from the lidar search')
         return False
@@ -492,8 +517,35 @@ class CompetitionMission(Node):
         except TransformException:
             return None
 
+    def _scan_cb(self, msg):
+        self.scan = msg
+
+    def _any_tag_cb(self, msg):
+        self.tag_seen = self.tag_seen or bool(msg.detections)
+
+    def _clear_ahead(self, dist):
+        """No wall in the robot's way for dist m (0.10 m robot radius + 0.05 m), by a fresh scan."""
+        scan = self.scan
+        if scan is None or (self.get_clock().now() - rclpy.time.Time.from_msg(scan.header.stamp)).nanoseconds > 1e9:
+            return False
+        try:
+            tf = self.tf_buffer.lookup_transform(self.base_frame, scan.header.frame_id, rclpy.time.Time()).transform
+        except TransformException:
+            return False
+        yaw = yaw_from_quaternion(tf.rotation)
+        for i, d in enumerate(scan.ranges):
+            if not scan.range_min < d < scan.range_max:
+                continue
+            a = yaw + scan.angle_min + i * scan.angle_increment
+            x, y = tf.translation.x + d * math.cos(a), tf.translation.y + d * math.sin(a)
+            if abs(y) < 0.15 and 0.0 < x < dist + 0.15:
+                return False
+        return True
+
     def _candidates_cb(self, msg):
-        self.candidates, self.candidates_at = list(msg.poses), time.monotonic()
+        # When their scan was taken, not when they arrived: a search takes over 1 s on the robot
+        age = (self.get_clock().now() - rclpy.time.Time.from_msg(msg.header.stamp)).nanoseconds / 1e9
+        self.candidates, self.candidates_at = list(msg.poses), time.monotonic() - age
 
     def _pick_by_tag(self, tags):
         """Of the tied candidates, the one that puts a tag seen now where Level 1 surveyed its
