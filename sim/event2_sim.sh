@@ -6,12 +6,15 @@
 #
 #   sim/event2_sim.sh 2 [ARENA]     Level 1 (unless already done), then Level 2
 #   sim/event2_sim.sh 3 [ARENA]     Level 1 (unless already done), then Level 3
-# Env: PAPERS=walls papers with random IDs on the walls instead of boxes; PAPERS=sides boxes with one
-#      side showing (sim/wall_papers.py); FRESH=1 explore again even if sim_runs/event2[_arenaN] has a Level 1 map;
+# Env: PAPERS=walls (default) papers with random IDs on the walls; PAPERS=sides boxes with one side
+#      showing (both: sim/wall_papers.py); PAPERS=boxes boxes with two IDs each;
+#      FRESH=1 explore again even if sim_runs/event2[_arenaN] has a Level 1 map;
 #      START="x y theta" Level 3 start (world frame); SEED=n repeatable random Level 3 start.
 set -m   # own process groups, so the Level 1 launch can be stopped with SIGINT
 LEVEL=$1
 ARENA=$2
+PAPERS=${PAPERS:-walls}
+[ "$PAPERS" = boxes ] && PAPERS=
 OUT=sim_runs/event2${ARENA:+_arena$ARENA}${PAPERS:+_$PAPERS}
 mkdir -p "$OUT"
 
