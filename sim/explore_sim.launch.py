@@ -64,7 +64,8 @@ def generate_launch_description():
 
     stack = [
         Node(package='mbot_slam', executable='slam_node', name='slam_node', output='screen',
-             parameters=[{'max_turn_per_scan_for_mapping':
+             parameters=[{'keep_walls': ParameterValue(LaunchConfiguration('keep_walls'), value_type=float),
+                          'max_turn_per_scan_for_mapping':
                           LaunchConfiguration('slam_max_turn_per_scan')}]),
         Node(package='mbot_nav', executable='navigation_node', name='navigation_node',
              output='screen', parameters=[{'pose_source': 'tf'}], remappings=nav_map),
@@ -109,6 +110,7 @@ def generate_launch_description():
                               description="slam_node: don't map scans turning more than this [rad]"),
         DeclareLaunchArgument('tags', default_value='',
                               description='tag boxes YAML (sim/fake_camera.py): boxes, camera, /detections'),
+        DeclareLaunchArgument('keep_walls', default_value='0.16', description='as in event2.launch.py'),
         DeclareLaunchArgument('tags_on_walls', default_value='true', description='as in event2.launch.py'),
         DeclareLaunchArgument('fork', default_value='false',
                               description='true = the robot also collides with the forklift'),

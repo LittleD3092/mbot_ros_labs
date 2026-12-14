@@ -268,7 +268,8 @@ class TagMapper(Node):
             t.header.frame_id, t.ns, t.id, t.type = self.map_frame, 'ids', k, Marker.TEXT_VIEW_FACING
             t.pose.position.x, t.pose.position.y, t.pose.position.z = b.x, b.y, 0.3
             t.pose.orientation.w = 1.0
-            t.text, t.scale.z = 'tags ' + '/'.join(str(i) for i in sorted(b.tags)), 0.07
+            paper = self.tags_on_walls and self.last_map is not None and self.on_wall(b)
+            t.text, t.scale.z = ('paper ' if paper else 'tags ') + '/'.join(str(i) for i in sorted(b.tags)), 0.07
             t.color.r, t.color.g, t.color.a = 1.0, 0.6, 1.0
             arr.markers.append(t)
         self.marker_pub.publish(arr)

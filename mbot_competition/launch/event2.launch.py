@@ -90,6 +90,7 @@ def generate_launch_description():
         launch_arguments={'map_topic': '/map_nav',   # SLAM's map plus the tag boxes
                           # head home after explore_time whatever is left: the 10 minutes
                           # cover the patrol too
+                          'keep_walls': LaunchConfiguration('keep_walls'),
                           'return_after_sec': LaunchConfiguration('explore_time'),
                           'use_wall_map': 'true', 'stop_at_corners': 'true'}.items(),
         condition=is_explore,
@@ -236,6 +237,8 @@ def generate_launch_description():
             description='Level 1: head home this many seconds after the start (the 10 minute limit '
                         'covers the patrol too: ~30 s a tag plus the way back)',
         ),
+        DeclareLaunchArgument('keep_walls', default_value='0.16',
+                              description="slam_node: beams don't erase walls this close before their end, m"),
         DeclareLaunchArgument(
             'tags_on_walls',
             default_value='true',

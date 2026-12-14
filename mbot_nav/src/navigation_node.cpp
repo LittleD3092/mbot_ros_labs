@@ -103,6 +103,12 @@ private:
     // which replanned (and turned the robot) every few seconds. 0.11 still
     // leaves 1 cm around the 0.10 m robot radius.
     double path_clearance_ = 0.11;
+    // What current_path_ must still have: path_clearance_, or what it had when planned if that is
+    // less. A diagonal step of A* passes a cell A* didn't check: at 0.108 m the fresh path was
+    // "blocked" at once, replanned the same way 10 times a second, and the robot stood still
+    // (sim, Event 3 layout 4). Never below the robot's radius.
+    double kept_clearance_ = 0.11;
+    static constexpr double kLeastClearance = 0.0995;   // 0.10 m, less rounding
     // planPath doesn't send the controller waypoints closer than this to the robot (m)
     static constexpr double kSkipRadius = 0.08;
     // Clearance (m) for a second planning try when there is no path with kMinClearance.
@@ -259,6 +265,10 @@ private:
         }
 
         current_path_ = path;
+        kept_clearance_ = path_clearance_;
+        double lowest = 0.0;
+        isPathFree(path, robot_pose_.value(), &lowest);
+        kept_clearance_ = std::clamp(lowest, kLeastClearance, path_clearance_);
         // The first pose is the robot's own (start) cell, or the free cell A* snapped
         // the start to. The robot is already there, so don't send it to the controller:
         // if it's a few cm behind, the controller turns around to reach it.
@@ -301,14 +311,16 @@ private:
         return true;
     }
 
-    // True if every segment of path is still at least path_clearance_ from walls
+    // True if every segment of path is still at least kept_clearance_ from walls
     // on the current map (same check the planner uses when smoothing).
     // Only the part of the path still ahead of the robot is checked: with SLAM
     // drift, a segment the robot already drove past can slip under the clearance,
     // and replanning for it gave the controller a new path (and a turn) each time.
+    // With `lowest`: only measures, the smallest clearance (at most path_clearance_) goes there.
     bool isPathFree(const mbot_interfaces::msg::Pose2DArray& path,
-                    const geometry_msgs::msg::Pose2D& robot) const
+                    const geometry_msgs::msg::Pose2D& robot, double* lowest = nullptr) const
     {
+        if (lowest) *lowest = path_clearance_;
         if (path.poses.empty()) return false;
         const double res = dist_grid_.getResolution();
         const double ox = dist_grid_.getOrigin().position.x;
@@ -353,10 +365,12 @@ private:
                     return false;
                 }
                 const double clearance = dist_grid_.getDistance(gx, gy);
-                if (clearance < path_clearance_) {
+                if (lowest) {
+                    *lowest = std::min(*lowest, clearance);
+                } else if (clearance < kept_clearance_) {
                     RCLCPP_INFO(this->get_logger(),
                                 "Path ahead blocked: clearance %.3f m < %.3f m at (%.2f, %.2f). Replanning.",
-                                clearance, path_clearance_, x, y);
+                                clearance, kept_clearance_, x, y);
                     return false;
                 }
             }

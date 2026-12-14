@@ -42,6 +42,9 @@ SEEN_SLACK = 2                  # cells: a wall cell counts as checked if one th
 MIN_CELLS = 6                   # cells (30 cm of wall): less unchecked wall is not worth a trip
 FLOOR_MARGIN = 0.25             # m: floor closer to a wall is covered by looking at the wall
 SPOT_RANGE, SPOT_STEP = 0.6, 0.10   # m: tags_on_walls: look around at walls this close, from spots on this grid
+LOOKS = 3                       # tags_on_walls: looks (5 a second) at a wall before it counts as seen:
+                                # tag_mapper wants 3 sightings, and a fast turn blurs the image
+HALF_IMAGE, HALF_TAG = math.radians(29.6), 0.045   # the camera's real half angle; m: half a tag's width
 MAX_SLANT = math.radians(55)     # tags_on_walls: a tag is read up to 60 deg off straight on
 FLOOR_STEP = 0.08               # m: floor point spacing (a box is 0.10 m)
 
@@ -64,9 +67,10 @@ class WallChecker(Node):
         self.required_pairs = self.declare_parameter('required_pairs', 4).value
         self.tags_on_walls = self.declare_parameter('tags_on_walls', False).value
         self.wall_side = None   # tags_on_walls: per direction (+x, -x, +y, -y), free cells with a wall there
+        self.wall_dir = None    # and per such cell, the unit vector straight at the wall (0, 0 at corners)
         self.tags_found = False
         self.grid = self.info = None
-        self.seen = None
+        self.seen = self.looks = None
         self.floor_mask = None
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -84,11 +88,14 @@ class WallChecker(Node):
         """tag_mapper's confirmed boxes; their 'ids' labels read 'tags 1/2'."""
         pairs = {(int(i) + 1) // 2 for m in msg.markers if m.ns == 'ids'
                  for i in m.text.split()[-1].split('/')}
-        if self.tags_on_walls:   # places, not IDs: one box can show two of them
-            pairs = []
-            for p in (m.pose.position for m in msg.markers if m.ns == 'ids'):
-                if all(math.hypot(p.x - q.x, p.y - q.y) > 0.3 for q in pairs):
-                    pairs.append(p)
+        if self.tags_on_walls:   # every paper, but a box only once: it can show two IDs
+            ids = [m for m in msg.markers if m.ns == 'ids']
+            pairs = [m.pose.position for m in ids if m.text.startswith('paper')]
+            boxes = []
+            for p in (m.pose.position for m in ids if not m.text.startswith('paper')):
+                if all(math.hypot(p.x - q.x, p.y - q.y) > 0.3 for q in boxes):
+                    boxes.append(p)
+            pairs += boxes
         if not self.tags_found and len(pairs) >= self.required_pairs:
             self.tags_found = True
             self.get_logger().info('All %d %s found: no more wall checks.' % (
@@ -99,11 +106,13 @@ class WallChecker(Node):
         if self.seen is None or self.seen.shape != grid.shape or \
                 self.info.origin.position != msg.info.origin.position:
             self.seen = np.zeros(grid.shape, dtype=bool)
+            self.looks = np.zeros(grid.shape, dtype=np.uint8)
             self.vps = []
         self.grid, self.info = grid, msg.info
         self.floor_mask = self.floor()
         if self.tags_on_walls:
             self.wall_side = self.sides()
+            self.wall_dir = self.directions()
 
     # Map helpers: cell (row, col) <-> metres
     def to_xy(self, r, c):
@@ -137,6 +146,38 @@ class WallChecker(Node):
         free = (self.grid >= 0) & (self.grid < OCCUPIED)
         w = self.walls()
         return [free & np.roll(w, s, axis=a) for a, s in ((1, -1), (1, 1), (0, -1), (0, 1))]
+
+    def directions(self):
+        """The way straight at the wall for each free cell beside one, from a line through the wall
+        cells within 10 cm. A map can be turned against the walls (the robot starts at any angle);
+        their cells are stairs then, and the neighbours alone took any slant for straight on."""
+        k = max(4, int(round(0.10 / self.info.resolution)))
+        oy, ox = (a.ravel() for a in np.mgrid[-k:k + 1, -k:k + 1])
+        rows, cols = np.nonzero(np.any(self.wall_side, axis=0))
+        h, w = self.grid.shape
+        near = self.walls()[np.clip(rows[:, None] + oy, 0, h - 1), np.clip(cols[:, None] + ox, 0, w - 1)]
+        n = np.maximum(near.sum(axis=1), 1)
+        mx, my = (near * ox).sum(axis=1) / n, (near * oy).sum(axis=1) / n
+        xx, yy = (near * ox * ox).sum(axis=1) / n - mx * mx, (near * oy * oy).sum(axis=1) / n - my * my
+        xy = (near * ox * oy).sum(axis=1) / n - mx * my
+        across = 0.5 * np.arctan2(2 * xy, xx - yy) + math.pi / 2
+        ux, uy = np.cos(across), np.sin(across)
+        sign = np.where(ux * mx + uy * my < 0, -1.0, 1.0)
+        spread = np.hypot(xx - yy, 2 * xy)
+        straight = spread > 0.8 * (xx + yy)      # one line of cells, not a corner
+        out = np.zeros((2, h, w))
+        out[0, rows, cols], out[1, rows, cols] = ux * sign * straight, uy * sign * straight
+        return out
+
+    def facing(self, rows, cols, dx, dy, d):
+        """Looking along (dx, dy) (length d) at cells (rows, cols): floor, or a wall not too slanted."""
+        least = math.cos(MAX_SLANT) * d
+        ux, uy = self.wall_dir[0][rows, cols], self.wall_dir[1][rows, cols]
+        corner = (ux == 0) & (uy == 0)
+        ok = self.floor_mask[rows, cols] | (~corner & (ux * dx + uy * dy >= least))
+        for side, ahead in zip(self.wall_side, (dx, -dx, dy, -dy)):
+            ok = ok | (corner & side[rows, cols] & (ahead >= least))
+        return ok
 
     def floor(self):
         """Free cells at least FLOOR_MARGIN (a square, cheaper than a disk) from any occupied
@@ -188,12 +229,8 @@ class WallChecker(Node):
         d = np.hypot(dx, dy)
         ok = (d <= RANGE) & (off <= HALF_FOV)
         if self.tags_on_walls:   # and not too slanted to read a paper there
-            r, c = self.to_rc(wx, wy)
-            least = math.cos(MAX_SLANT) * d
-            facing = self.floor_mask[r, c]
-            for side, ahead in zip(self.wall_side, (dx, -dx, dy, -dy)):
-                facing = facing | (side[r, c] & (ahead >= least))
-            ok = ok & facing
+            whole = off <= HALF_IMAGE - np.arctan2(HALF_TAG, d)     # close up, less of the image fits a whole tag
+            ok = ok & whole & self.facing(*self.to_rc(wx, wy), dx, dy, d)
         return ok
 
     def look(self):
@@ -216,7 +253,12 @@ class WallChecker(Node):
         if not near.any():
             return
         ok = self.clear_line(t.x, t.y, wx[near], wy[near])
-        self.seen[rows[near][ok], cols[near][ok]] = True
+        r, c = rows[near][ok], cols[near][ok]
+        if self.tags_on_walls:
+            self.looks[r, c] += 1
+            enough = self.looks[r, c] >= LOOKS
+            r, c = r[enough], c[enough]
+        self.seen[r, c] = True
 
     def viewpoints(self, todo_mask):
         """Greedy: for a wall in todo_mask, the free spot that sees the most of them. Returns
@@ -277,10 +319,7 @@ class WallChecker(Node):
         fx, fy = self.to_xy(fr, fc)
         dx, dy = wx - fx[:, None], wy - fy[:, None]       # spots x targets
         d = np.hypot(dx, dy)
-        facing = np.broadcast_to(self.floor_mask[rows, cols], d.shape).copy()
-        for side, ahead in zip(self.wall_side, (dx, -dx, dy, -dy)):
-            facing |= side[rows, cols] & (ahead >= math.cos(MAX_SLANT) * d)
-        cover = facing & (d <= SPOT_RANGE) & (d >= 0.1)
+        cover = self.facing(rows, cols, dx, dy, d) & (d <= SPOT_RANGE) & (d >= 0.1)
         s, t = np.nonzero(cover)
         cover[s, t] = self.clear_line(fx[s], fy[s], wx[t], wy[t])
         out = []
@@ -298,7 +337,7 @@ class WallChecker(Node):
             a, t = np.roll(a, -first), t[np.roll(order, -first)]
             a = a[0] + (a - a[0]) % (2 * math.pi)
             while a.size:
-                k = int(np.searchsorted(a, a[0] + 1.8 * HALF_FOV, side='right'))
+                k = int(np.searchsorted(a, a[0] + 1.6 * HALF_FOV, side='right'))
                 if k >= MIN_CELLS:
                     out.append((fx[s], fy[s], (a[0] + a[k - 1]) / 2, rows[t[:k]], cols[t[:k]]))
                 a, t = a[k:], t[k:]
