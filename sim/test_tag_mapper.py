@@ -41,5 +41,41 @@ assert len(node.boxes) == 1
 node.add_detection(tf_at(1.05, 0.12, 1), cam, 5)    # another pair 12 cm away: its own box
 assert len(node.boxes) == 2
 node.destroy_node()
+
+# tags_on_walls: every ID is its own place, and only a box goes into the map
+from types import SimpleNamespace as NS
+
+from nav_msgs.msg import OccupancyGrid
+
+node = TagMapper()
+node.tags_on_walls = True
+grid = OccupancyGrid()
+grid.info.resolution, grid.info.width, grid.info.height = 0.02, 100, 50
+grid.data = [100 if c in (50, 51) else 0 for _ in range(50) for c in range(100)]   # wall x = 1.00..1.04
+node.last_map = grid
+out = []
+node.map_pub = NS(publish=out.append)
+for _ in range(3):
+    node.add_detection(tf_at(0.99, 0.5, -1), tf_at(0.5, 0.5, 1), 401)    # papers back to back
+    node.add_detection(tf_at(1.05, 0.5, 1), tf_at(1.5, 0.5, 1), 402)
+    node.add_detection(tf_at(1.05, 0.65, 1), tf_at(1.5, 0.65, 1), 20)
+assert [sorted(b.tags) for b in node.boxes] == [[401], [402], [20]]
+node.publish_map()
+assert list(out[-1].data) == list(grid.data), 'papers are not obstacles'
+node.add_detection(tf_at(1.40, 0.5, 1), tf_at(1.8, 0.5, 1), 7)           # a box in the open
+assert sum(v == 100 for v in out[-1].data) > 100 + 30, 'a box is an obstacle'
+# The nested tag alone, from 0.1 m: it looks 5 times further away. Not a new place.
+node.add_detection(tf_at(0.89 + 0.5, 0.5, -1), tf_at(0.89, 0.5, 1), 33)
+assert len(node.boxes) == 4
+
+
+def det(i, u, half):
+    return NS(id=i, centre=NS(x=u, y=100.0), corners=[NS(x=u + a * half, y=100.0 + b * half)
+                                                      for a, b in ((-1, 1), (1, 1), (1, -1), (-1, -1))])
+
+
+big, small, other = det(5, 100.0, 50.0), det(50, 101.0, 10.0), det(50, 300.0, 45.0)
+assert [TagMapper.nested(d, [big, small, other]) for d in (big, small, other)] == [False, True, False]
+node.destroy_node()
 rclpy.shutdown()
 print('tag_mapper self-check OK')

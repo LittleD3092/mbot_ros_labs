@@ -53,9 +53,10 @@ sim-e2l1: sim-build
 #   make sim-e2l3 START="1.39 0.01 0.34"  Level 3 from this pose (world frame; a spot where the
 #                                         lidar fits two places, so it turns to find a tag)
 #   make sim-e2l2 ARENA=7               random arena 7 instead
+#   make sim-e2l2 PAPERS=walls          papers on the walls; PAPERS=sides: boxes with one tag side
 sim-e2l2 sim-e2l3: sim-build
 	xhost +local: >/dev/null
-	$(SIM_DOCKER) -e FRESH=$(FRESH) -e START="$(START)" -e SEED=$(SEED) --name $(CONTAINER) $(IMAGE) \
+	$(SIM_DOCKER) -e FRESH=$(FRESH) -e PAPERS=$(PAPERS) -e START="$(START)" -e SEED=$(SEED) --name $(CONTAINER) $(IMAGE) \
 	  bash -c 'source install/setup.bash && sim/event2_sim.sh $(subst sim-e2l,,$@) $(ARENA)'
 
 # Global (initial) localization on random mazes: each trial makes a new maze, starts the fake

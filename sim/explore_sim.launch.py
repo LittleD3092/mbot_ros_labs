@@ -30,6 +30,7 @@ from launch.actions import DeclareLaunchArgument, ExecuteProcess, TimerAction, O
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 SIM_DIR = os.path.dirname(os.path.abspath(__file__))
 WS_DIR = os.path.dirname(SIM_DIR)
@@ -55,6 +56,7 @@ def fake_robot(context):
 
 def generate_launch_description():
     tags = LaunchConfiguration('tags')
+    on_walls = {'tags_on_walls': ParameterValue(LaunchConfiguration('tags_on_walls'), value_type=bool)}
     has_tags = IfCondition(PythonExpression(["'", tags, "' != ''"]))
     nav_map = [('/map', PythonExpression(["'/map_nav' if '", tags, "' else '/map'"]))]
     # mbot_nav's path_planning.rviz plus the sim's tag boxes and camera view (/sim/boxes)
@@ -80,11 +82,11 @@ def generate_launch_description():
     )
 
     tag_mapper = Node(package='mbot_competition', executable='tag_mapper', name='tag_mapper',
-                      output='screen', parameters=[{'output_file': LaunchConfiguration('tags_out')}],
+                      output='screen', parameters=[{'output_file': LaunchConfiguration('tags_out')}, on_walls],
                       condition=has_tags)
 
     wall_checker = Node(package='mbot_competition', executable='wall_checker', name='wall_checker',
-                        output='screen', condition=has_tags)
+                        output='screen', condition=has_tags, parameters=[on_walls])
 
     rviz = Node(package='rviz2', executable='rviz2', name='rviz2', output='log',
                 arguments=['-d', rviz_cfg], condition=IfCondition(LaunchConfiguration('rviz')))
@@ -107,6 +109,7 @@ def generate_launch_description():
                               description="slam_node: don't map scans turning more than this [rad]"),
         DeclareLaunchArgument('tags', default_value='',
                               description='tag boxes YAML (sim/fake_camera.py): boxes, camera, /detections'),
+        DeclareLaunchArgument('tags_on_walls', default_value='true', description='as in event2.launch.py'),
         DeclareLaunchArgument('fork', default_value='false',
                               description='true = the robot also collides with the forklift'),
         DeclareLaunchArgument('tags_out', default_value='/tmp/sim_tags.yaml',

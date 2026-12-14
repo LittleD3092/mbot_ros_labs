@@ -16,6 +16,10 @@ the floor in between, so a box near it (or in a corridor) is seen too. Not the m
 big room, though (viewpoints stand 0.3-0.6 m from their wall): a box there was missed with
 every wall checked (sim arena 1). So floor points at least FLOOR_MARGIN from any wall, every
 FLOOR_STEP, are checked the same way.
+
+With tags_on_walls (Event 2's default) a tag can be a paper on a wall: what must be seen is then
+each side of a wall by itself, and from at most MAX_SLANT off straight on. A drive along a corridor
+shows little of that, so the viewpoints are then spots to look around from, one heading after another.
 """
 import math
 
@@ -37,6 +41,8 @@ SEEN_SLACK = 2                  # cells: a wall cell counts as checked if one th
                                 # (SLAM moves wall edges by a cell or two as it refines the map)
 MIN_CELLS = 6                   # cells (30 cm of wall): less unchecked wall is not worth a trip
 FLOOR_MARGIN = 0.25             # m: floor closer to a wall is covered by looking at the wall
+SPOT_RANGE, SPOT_STEP = 0.6, 0.10   # m: tags_on_walls: look around at walls this close, from spots on this grid
+MAX_SLANT = math.radians(55)     # tags_on_walls: a tag is read up to 60 deg off straight on
 FLOOR_STEP = 0.08               # m: floor point spacing (a box is 0.10 m)
 
 
@@ -56,6 +62,8 @@ class WallChecker(Node):
         self.map_frame = self.declare_parameter('map_frame', 'map').value
         self.camera_frame = self.declare_parameter('camera_frame', 'camera').value
         self.required_pairs = self.declare_parameter('required_pairs', 4).value
+        self.tags_on_walls = self.declare_parameter('tags_on_walls', False).value
+        self.wall_side = None   # tags_on_walls: per direction (+x, -x, +y, -y), free cells with a wall there
         self.tags_found = False
         self.grid = self.info = None
         self.seen = None
@@ -67,7 +75,8 @@ class WallChecker(Node):
         self.create_subscription(MarkerArray, '/tag_boxes', self.on_tag_boxes, 10)
         self.vp_pub = self.create_publisher(PoseArray, '/wall_viewpoints', latched)
         self.create_timer(0.2, self.look)
-        self.create_timer(2.0, self.publish_viewpoints)
+        # spots() is quick, and exploration_node waits at each heading until it is dropped here
+        self.create_timer(0.5 if self.tags_on_walls else 2.0, self.publish_viewpoints)
         self.create_timer(10.0, self.report)
         self.vps = []   # (x, y, heading, rows, cols): kept until most of its walls are checked
 
@@ -75,9 +84,15 @@ class WallChecker(Node):
         """tag_mapper's confirmed boxes; their 'ids' labels read 'tags 1/2'."""
         pairs = {(int(i) + 1) // 2 for m in msg.markers if m.ns == 'ids'
                  for i in m.text.split()[-1].split('/')}
+        if self.tags_on_walls:   # places, not IDs: one box can show two of them
+            pairs = []
+            for p in (m.pose.position for m in msg.markers if m.ns == 'ids'):
+                if all(math.hypot(p.x - q.x, p.y - q.y) > 0.3 for q in pairs):
+                    pairs.append(p)
         if not self.tags_found and len(pairs) >= self.required_pairs:
             self.tags_found = True
-            self.get_logger().info('All %d tag ID pairs found: no more wall checks.' % self.required_pairs)
+            self.get_logger().info('All %d %s found: no more wall checks.' % (
+                self.required_pairs, 'tags' if self.tags_on_walls else 'tag ID pairs'))
 
     def on_map(self, msg):
         grid = np.array(msg.data, dtype=np.int16).reshape(msg.info.height, msg.info.width)
@@ -87,6 +102,8 @@ class WallChecker(Node):
             self.vps = []
         self.grid, self.info = grid, msg.info
         self.floor_mask = self.floor()
+        if self.tags_on_walls:
+            self.wall_side = self.sides()
 
     # Map helpers: cell (row, col) <-> metres
     def to_xy(self, r, c):
@@ -114,6 +131,13 @@ class WallChecker(Node):
         near_free[:, :-1] |= free[:, 1:]
         return occ & near_free & (n_occ >= 2)
 
+    def sides(self):
+        """Free cells with a wall next to them in +x, -x, +y, -y: a wall has two sides, and a
+        paper on it shows on one."""
+        free = (self.grid >= 0) & (self.grid < OCCUPIED)
+        w = self.walls()
+        return [free & np.roll(w, s, axis=a) for a, s in ((1, -1), (1, 1), (0, -1), (0, 1))]
+
     def floor(self):
         """Free cells at least FLOOR_MARGIN (a square, cheaper than a disk) from any occupied
         or unknown cell, every FLOOR_STEP."""
@@ -131,10 +155,15 @@ class WallChecker(Node):
 
     def targets(self):
         """What the camera must look at: wall faces and floor points."""
-        return self.walls() | self.floor_mask
+        return (np.any(self.wall_side, axis=0) if self.tags_on_walls else self.walls()) | self.floor_mask
 
     def unchecked(self):
-        return (self.walls() & ~dilate(self.seen, SEEN_SLACK)) | (self.floor_mask & ~self.seen)
+        if not self.tags_on_walls:
+            return (self.walls() & ~dilate(self.seen, SEEN_SLACK)) | (self.floor_mask & ~self.seen)
+        free, near = (self.grid >= 0) & (self.grid < OCCUPIED), self.seen
+        for _ in range(SEEN_SLACK):   # not through a thin wall to its other side
+            near = dilate(near, 1) & free
+        return self.targets() & ~self.seen & ~(near & ~self.floor_mask)
 
     def clear_line(self, x0, y0, x1, y1):
         """For each pair of points: no occupied cell on the line between them (the end cell,
@@ -156,7 +185,16 @@ class WallChecker(Node):
         """Walls (wx, wy) the camera at (x, y, heading) has in view, ignoring other walls."""
         dx, dy = wx - x, wy - y
         off = np.abs(np.arctan2(np.sin(np.arctan2(dy, dx) - heading), np.cos(np.arctan2(dy, dx) - heading)))
-        return (np.hypot(dx, dy) <= RANGE) & (off <= HALF_FOV)
+        d = np.hypot(dx, dy)
+        ok = (d <= RANGE) & (off <= HALF_FOV)
+        if self.tags_on_walls:   # and not too slanted to read a paper there
+            r, c = self.to_rc(wx, wy)
+            least = math.cos(MAX_SLANT) * d
+            facing = self.floor_mask[r, c]
+            for side, ahead in zip(self.wall_side, (dx, -dx, dy, -dy)):
+                facing = facing | (side[r, c] & (ahead >= least))
+            ok = ok & facing
+        return ok
 
     def look(self):
         if self.grid is None:
@@ -223,6 +261,48 @@ class WallChecker(Node):
                 out.append((*best, rows[k], cols[k]))
         return out
 
+    def spots(self, todo_mask):
+        """tags_on_walls: the free spot that sees the most of todo_mask when turning around, and so
+        on; one viewpoint per heading needed there, in turning order, in the form of viewpoints()."""
+        rows, cols = np.nonzero(todo_mask)
+        g, res = self.grid, self.info.resolution
+        free = (g >= 0) & (g < OCCUPIED) & ~dilate(g >= OCCUPIED, int(math.ceil(CLEARANCE / res)))
+        step = max(1, int(round(SPOT_STEP / res)))
+        fr, fc = np.nonzero(free)
+        on_grid = (fr % step == 0) & (fc % step == 0)
+        fr, fc = fr[on_grid], fc[on_grid]
+        if rows.size == 0 or fr.size == 0:
+            return []
+        wx, wy = self.to_xy(rows, cols)
+        fx, fy = self.to_xy(fr, fc)
+        dx, dy = wx - fx[:, None], wy - fy[:, None]       # spots x targets
+        d = np.hypot(dx, dy)
+        facing = np.broadcast_to(self.floor_mask[rows, cols], d.shape).copy()
+        for side, ahead in zip(self.wall_side, (dx, -dx, dy, -dy)):
+            facing |= side[rows, cols] & (ahead >= math.cos(MAX_SLANT) * d)
+        cover = facing & (d <= SPOT_RANGE) & (d >= 0.1)
+        s, t = np.nonzero(cover)
+        cover[s, t] = self.clear_line(fx[s], fy[s], wx[t], wy[t])
+        out = []
+        while True:
+            n = cover.sum(axis=1)
+            s = int(np.argmax(n))
+            if n[s] < MIN_CELLS:
+                return out
+            t = np.flatnonzero(cover[s])
+            cover[:, t] = False
+            a = np.sort(np.arctan2(dy[s, t], dx[s, t]))
+            order = np.argsort(np.arctan2(dy[s, t], dx[s, t]))
+            gaps = np.diff(np.append(a, a[0] + 2 * math.pi))
+            first = (int(np.argmax(gaps)) + 1) % a.size      # start after the widest gap
+            a, t = np.roll(a, -first), t[np.roll(order, -first)]
+            a = a[0] + (a - a[0]) % (2 * math.pi)
+            while a.size:
+                k = int(np.searchsorted(a, a[0] + 1.8 * HALF_FOV, side='right'))
+                if k >= MIN_CELLS:
+                    out.append((fx[s], fy[s], (a[0] + a[k - 1]) / 2, rows[t[:k]], cols[t[:k]]))
+                a, t = a[k:], t[k:]
+
     def publish_viewpoints(self):
         if self.grid is None:
             return
@@ -245,7 +325,7 @@ class WallChecker(Node):
         free = todo.copy()
         for v in kept:
             free[v[3], v[4]] = False
-        self.vps = kept + self.viewpoints(free)
+        self.vps = kept + (self.spots(free) if self.tags_on_walls else self.viewpoints(free))
         for x, y, h, _, _ in self.vps:
             p = Pose()
             p.position.x, p.position.y = float(x), float(y)
@@ -256,7 +336,8 @@ class WallChecker(Node):
     def report(self):
         if self.grid is None:
             return
-        w, f, u = self.walls(), self.floor_mask, self.unchecked()
+        f, u = self.floor_mask, self.unchecked()
+        w = self.targets() & ~f if self.tags_on_walls else self.walls()
         self.get_logger().info('Walls checked by the camera: %d of %d cells, floor %d of %d points; %d viewpoints left' % (
             (w & ~u).sum(), w.sum(), (f & ~u).sum(), f.sum(), len(self.vps)))
 

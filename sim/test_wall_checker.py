@@ -114,6 +114,30 @@ def main():
     node.seen[:] = False
     node.publish_viewpoints()
     assert node.tags_found and not node.vps, 'all 4 pairs: no viewpoints'
+
+    # tags_on_walls: a paper shows on one side of a wall, and can't be read at a steep angle
+    node.tags_on_walls, node.tags_found = True, False
+    m = room()
+    g = np.array(m.data, dtype=np.int8).reshape(30, 50)
+    g[5:25, 25] = 100                               # a thin wall in the middle, x = 1.25..1.30
+    m.data = g.ravel().tolist()
+    node.on_map(m)
+    node.seen[:] = False
+    camera_at(node, 0.8, 0.75, 0.0)                 # in the left half, facing it
+    node.look()
+    u = node.unchecked()
+    assert not u[14, 24] and u[14, 26], 'the side looked at is checked, the other side is not'
+    camera_at(node, 1.6, 0.45, 0.0)                 # along the bottom wall: too slanted to read
+    node.look()
+    assert node.unchecked()[6, 36:41].all() and not node.unchecked()[9, 43]
+    node.publish_viewpoints()
+    assert any(x > 1.3 and abs(math.cos(h) + 1) < 0.3 for x, _, h in [v[:3] for v in node.vps]), 'look at the other side'
+    for _ in range(5):                              # looking where spots() says checks nearly everything
+        for x, y, h in [v[:3] for v in node.vps]:
+            camera_at(node, x, y, h)
+            node.look()
+        node.publish_viewpoints()
+    assert node.unchecked().sum() < 0.1 * node.targets().sum()
     print('wall_checker self-check OK')
     node.destroy_node()
     rclpy.shutdown()

@@ -48,6 +48,7 @@ class CompetitionMission(Node):
         self.declare_parameter('config', '')
         self.declare_parameter('tag_positions_file', '')
         self.mode = self.get_parameter('mode').value
+        self.tags_on_walls = self.declare_parameter('tags_on_walls', False).value   # as in tag_mapper
         cfg_path = self.get_parameter('config').value
         if not cfg_path or not os.path.isfile(cfg_path):
             raise RuntimeError(f'Config file not found: {cfg_path}')
@@ -271,7 +272,8 @@ class CompetitionMission(Node):
         BOX_HALF = 0.05
         seen = float(tag.get('yaw', 0.0))   # robot -> tag, straight on to the face Level 1 saw
         options = []
-        for face in (seen, wrap_angle(seen + math.pi)):
+        # tags_on_walls: the back of a paper is the other side of the wall
+        for face in (seen,) if self.tags_on_walls else (seen, wrap_angle(seen + math.pi)):
             fx = float(tag['x']) - BOX_HALF * math.cos(face)   # face centre
             fy = float(tag['y']) - BOX_HALF * math.sin(face)
             for k in range(-3, 4):
@@ -363,11 +365,13 @@ class CompetitionMission(Node):
         msg = PoseWithCovarianceStamped()
         msg.header.frame_id = self.map_frame   # stamp 0: latest odometry
         msg.pose.pose.orientation.w = 1.0
-        for _ in range(300):   # 30 s
+        start, sent = time.monotonic(), 0.0   # spin_once returns early when messages come in: count seconds
+        while rclpy.ok() and time.monotonic() - start < 30:
             if self._current_pose() is not None:
                 return True
-            if _ % 10 == 0:
+            if time.monotonic() - sent > 1.0:
                 pub.publish(msg)
+                sent = time.monotonic()
             rclpy.spin_once(self, timeout_sec=0.1)
         self.get_logger().error('localization_node did not take the start pose')
         return False
@@ -381,7 +385,8 @@ class CompetitionMission(Node):
         lowest = {}
         for tag_id in sorted(tags):
             lowest.setdefault((round(float(tags[tag_id]['x']), 3), round(float(tags[tag_id]['y']), 3)), tag_id)
-        ids = sorted(lowest.values())[:required]
+        # tags_on_walls: every ID counts on its own, whatever it is on. All of them, not only four.
+        ids = sorted(tags) if self.tags_on_walls else sorted(lowest.values())[:required]
         if not ids:
             self.get_logger().error('No surveyed tag boxes')
             return False
@@ -401,7 +406,8 @@ class CompetitionMission(Node):
             # Spots to see the tag from, nearest first; next one if the robot can't get there
             # (no path: it stops moving). A tag that can't be reached is skipped, not the patrol.
             reached = False
-            for x, y, yaw in self._approach(tag)[:3]:
+            spots = self._approach(tag)
+            for x, y, yaw in spots[:3]:
                 self.get_logger().info(
                     f'Approaching at ({x:.2f}, {y:.2f}), {math.degrees(abs(wrap_angle(yaw - float(tag.get("yaw", 0.0))))):.0f} '
                     f'deg from straight on to the face Level 1 saw')
@@ -413,6 +419,13 @@ class CompetitionMission(Node):
                 all_reached = False
                 continue
             seen = self._tag_distance(tag_id)
+            if seen is None:   # e.g. too slanted: from the spot nearest to straight on
+                spot = min(spots, key=lambda s: abs(wrap_angle(s[2] - float(tag.get('yaw', 0.0)))))
+                if spot != (x, y, yaw):
+                    self.get_logger().info(f'Tag {tag_id} not in view: trying from ({spot[0]:.2f}, {spot[1]:.2f})')
+                    if self._send_goal(*spot):
+                        yaw = spot[2]
+                        seen = self._tag_distance(tag_id)
             if seen is None:
                 self.get_logger().warn(f'At tag {tag_id}: NOT in the camera view')
             else:
@@ -427,7 +440,7 @@ class CompetitionMission(Node):
             self.get_logger().info(f'Tag {tag_id} done')
         ok = self._return_to_start()
         self._log_pose_error()
-        return ok and all_reached and len(ids) == required
+        return ok and all_reached and len(ids) >= required
 
     def _recover_localization(self):
         # localization_node runs with global_init (event2.launch.py): it finds the start pose

@@ -24,4 +24,12 @@ assert view(0.2, 0.2, 0.8, 0.2)          # below the stub: clear
 assert not view(0.2, 0.45, 0.8, 0.45)    # through the stub
 assert not view(0.2, 0.2, 0.8, 0.7)      # diagonal across the stub
 assert room(0.2, 0.2) and not room(0.45, 0.45) and not room(0.05, 0.5)   # wall; map edge
+
+# The back of a box has its tag too; the back of a paper is the other side of the wall
+me = SimpleNamespace(map_msg=m, stop_distance=0.35, tags_on_walls=False, _room_at=room, _clear_view=view,
+                     _current_pose=lambda: dict(x=0.8, y=0.45))
+paper = {'x': 0.55, 'y': 0.45, 'yaw': 0.0}    # on the stub's left side: read from the left
+assert CompetitionMission._approach(me, paper)[0][0] > 0.6
+me.tags_on_walls = True
+assert all(x < 0.5 for x, _, _ in CompetitionMission._approach(me, paper))
 print('mission_runner self-check OK')

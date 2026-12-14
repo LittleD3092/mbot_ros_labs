@@ -14,6 +14,7 @@ Boxes file (world coordinates of the map YAML, like start_x / start_y):
 faces: the tag ID on each side, starting with the side facing yaw and going anticlockwise
 (yaw, yaw + 90, yaw + 180, yaw + 270 deg). The competition boxes carry two IDs, each on two
 opposite sides: [1, 2, 1, 2]. Use null for a side without a tag.
+A paper on a wall: {x: 1.20, y: 0.50, yaw: 0, paper: 7} (x, y = the tag's centre, yaw = out of the wall).
 
 Camera numbers measured on the robot (mbot_rosbags tag_check, 2026-12-12): mount from
 /tf_static, intrinsics from /camera/camera_info, range / angle / noise from the detections.
@@ -68,7 +69,8 @@ def matrix_to_quat(m):
 
 
 class Box:
-    def __init__(self, x, y, yaw_deg, faces):
+    def __init__(self, x, y, yaw_deg, faces, half=BOX_SIZE / 2):
+        self.half = half     # 0: a paper, nothing to bump into
         self.x, self.y, self.yaw = float(x), float(y), math.radians(float(yaw_deg))
         # (tag id, side direction relative to yaw), one per side that has a tag
         self.tags = [(int(i), k * math.pi / 2) for k, i in enumerate(faces) if i is not None]
@@ -78,6 +80,8 @@ class Box:
         """True where (x, y) (arrays ok) is inside the box's square, grown by margin."""
         dx, dy = np.asarray(x) - self.x, np.asarray(y) - self.y
         c, s = math.cos(self.yaw), math.sin(self.yaw)
+        if not self.half:
+            return np.zeros(np.broadcast(dx, dy).shape, dtype=bool)
         h = BOX_SIZE / 2 + margin
         return (np.abs(c * dx + s * dy) <= h) & (np.abs(-s * dx + c * dy) <= h)
 
@@ -87,7 +91,8 @@ def load_boxes(path):
         return []
     with open(path) as f:
         data = yaml.safe_load(f) or {}
-    return [Box(b['x'], b['y'], b.get('yaw', 0.0), b['faces']) for b in data.get('boxes', [])]
+    return [Box(b['x'], b['y'], b.get('yaw', 0.0), b.get('faces', [b.get('paper')]),
+                0.0 if 'paper' in b else BOX_SIZE / 2) for b in data.get('boxes', [])]
 
 
 class SolidBoxes:
@@ -136,7 +141,7 @@ def visible_tags(boxes, world, cx, cy, cth, rng=None):
         for tag_id, face in box.tags:
             a = box.yaw + face
             n = np.array([math.cos(a), math.sin(a)])          # out of the tag's face
-            c = np.array([box.x, box.y]) + BOX_SIZE / 2 * n    # tag centre
+            c = np.array([box.x, box.y]) + box.half * n    # tag centre
             v = c - np.array([cx, cy])
             d2 = float(np.linalg.norm(v))
             z, x, y = float(v @ f), float(v @ r), CAM_HEIGHT - TAG_HEIGHT   # optical y points down

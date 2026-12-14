@@ -6,12 +6,13 @@
 #
 #   sim/event2_sim.sh 2 [ARENA]     Level 1 (unless already done), then Level 2
 #   sim/event2_sim.sh 3 [ARENA]     Level 1 (unless already done), then Level 3
-# Env: FRESH=1 explore again even if sim_runs/event2[_arenaN] has a Level 1 map;
+# Env: PAPERS=walls papers with random IDs on the walls instead of boxes; PAPERS=sides boxes with one
+#      side showing (sim/wall_papers.py); FRESH=1 explore again even if sim_runs/event2[_arenaN] has a Level 1 map;
 #      START="x y theta" Level 3 start (world frame); SEED=n repeatable random Level 3 start.
 set -m   # own process groups, so the Level 1 launch can be stopped with SIGINT
 LEVEL=$1
 ARENA=$2
-OUT=sim_runs/event2${ARENA:+_arena$ARENA}
+OUT=sim_runs/event2${ARENA:+_arena$ARENA}${PAPERS:+_$PAPERS}
 mkdir -p "$OUT"
 
 if [ -n "$ARENA" ]; then
@@ -20,6 +21,11 @@ if [ -n "$ARENA" ]; then
   WORLD=$OUT/arena/world.yaml BOXES=$OUT/arena/boxes.yaml
 else
   X0=0.0 Y0=0.0 TH0=0.0 WORLD=sim/worlds/event2.yaml BOXES=sim/worlds/event2_boxes.yaml
+fi
+
+if [ -n "$PAPERS" ]; then
+  python3 sim/wall_papers.py "$WORLD" "$BOXES" "$PAPERS" "$X0" "$Y0" "${ARENA:-0}" > "$OUT/papers.yaml" || exit 1
+  BOXES=$OUT/papers.yaml
 fi
 
 # A map made with other boxes (the arena generator changed) is stale: explore again
@@ -36,7 +42,8 @@ if [ -n "$FRESH" ] || [ ! -f "$OUT/map.yaml" ]; then
     kill -0 $L1 2>/dev/null || { echo "Level 1 stopped before exploring was done"; exit 1; }
     sleep 2
   done
-  ros2 run nav2_map_server map_saver_cli -f "$OUT/map" --free 0.196   # as event2.launch.py
+  ros2 run nav2_map_server map_saver_cli -f "$OUT/map" --free 0.196 --ros-args -p save_map_timeout:=20.0 ||   # as event2.launch.py
+    { echo "The Level 1 map was not saved"; kill -INT $L1; exit 1; }
   cp "$BOXES" "$OUT/level1_boxes.yaml"
   kill -INT $L1; wait $L1
   echo "== Level 1 done: $(grep -c . "$OUT/tags.yaml") lines of tags in $OUT/tags.yaml"

@@ -97,12 +97,19 @@ private:
         return std::hypot(a.x - x, a.y - y);
     }
 
+    // Facing about the same way (wall_checker can publish one spot with several headings)
+    static bool sameHeading(double a, double b, double tolerance)
+    {
+        return std::abs(std::remainder(a - b, 2.0 * M_PI)) < tolerance;
+    }
+
     // Still a viewpoint wall_checker publishes? (it drops one once the camera has seen its walls)
     bool viewpointPending(const geometry_msgs::msg::Pose2D& g) const
     {
         if (!viewpoints_) return false;
         for (const auto& p : viewpoints_->poses) {
-            if (dist(g, p.position.x, p.position.y) < 0.05) return true;
+            if (dist(g, p.position.x, p.position.y) < 0.05 &&
+                sameHeading(g.theta, yawFromQuaternion(p.orientation), 0.1)) return true;
         }
         return false;
     }
@@ -123,7 +130,7 @@ private:
             v.y = p.position.y;
             v.theta = yawFromQuaternion(p.orientation);
             bool skip = false;
-            for (const auto& s : skipped_) skip = skip || dist(s, v.x, v.y) < 0.10;
+            for (const auto& s : skipped_) skip = skip || (dist(s, v.x, v.y) < 0.10 && sameHeading(s.theta, v.theta, 0.5));
             if (skip) continue;
             const int gx = static_cast<int>((v.x - dist_grid_.getOrigin().position.x) / res);
             const int gy = static_cast<int>((v.y - dist_grid_.getOrigin().position.y) / res);
