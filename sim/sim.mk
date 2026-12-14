@@ -6,6 +6,8 @@
 # `make shell` opens more terminals in it.
 SIM_MAP ?= final_map
 SIM_FORK ?= false
+# Random layout no. for sim-e2l1, sim-e2l2, sim-e2l3 and sim-e3 (empty: the real or the picture's one)
+LAYOUT ?=
 SIM_DOCKER := docker run -it --rm --net=host \
   -e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix --device /dev/dri \
   -e ROS_STATIC_PEERS= -e ROS_DOMAIN_ID=77 -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
@@ -32,12 +34,12 @@ sim-explore: sim-build
 # tag boxes and the simulated camera. RViz shows the boxes (tag faces green while the camera
 # reads them) and the camera's view. Ctrl-C to stop.
 #   make sim-e2l1             the real Event 2 arena (sim/worlds/event2) with 4 boxes
-#   make sim-e2l1 ARENA=7     random arena 7 with 4 random boxes (sim/random_maze.py 7)
+#   make sim-e2l1 LAYOUT=7     random layout 7 with 4 random boxes (sim/random_maze.py 7)
 sim-e2l1: sim-build
 	xhost +local: >/dev/null
 	$(SIM_DOCKER) --name $(CONTAINER) $(IMAGE) bash -c 'source install/setup.bash && \
-	  if [ -n "$(ARENA)" ]; then \
-	    read X Y TH <<< $$(python3 sim/random_maze.py $(ARENA) /tmp/arena | grep "^start:" | sed "s/[a-z:=]//g") && \
+	  if [ -n "$(LAYOUT)" ]; then \
+	    read X Y TH <<< $$(python3 sim/random_maze.py $(LAYOUT) /tmp/arena | grep "^start:" | sed "s/[a-z:=]//g") && \
 	    ros2 launch sim/explore_sim.launch.py map:=/tmp/arena/world.yaml tags:=/tmp/arena/boxes.yaml \
 	      start_x:=$$X start_y:=$$Y start_theta:=$$TH; \
 	  else \
@@ -45,29 +47,33 @@ sim-e2l1: sim-build
 	  fi'
 
 # Event 2 Levels 2 and 3, the way they run on the robot: Level 1 explores and saves the map and
-# tag survey (sim_runs/event2/, or sim_runs/event2_arenaN/), then everything restarts with that
+# tag survey (sim_runs/event2/, or sim_runs/event2_layoutN/), then everything restarts with that
 # map for the patrol (Level 2, from the start) or the recovery (Level 3, robot placed elsewhere).
 # A Level 1 already saved there is reused; FRESH=1 explores again. RViz throughout. Ctrl-C to stop.
 #   make sim-e2l2                       Level 2 in the Event 2 arena
 #   make sim-e2l3                       Level 3 from a random free spot (SEED=n: repeatable)
 #   make sim-e2l3 START="1.39 0.01 0.34"  Level 3 from this pose (world frame; a spot where the
 #                                         lidar fits two places, so it turns to find a tag)
-#   make sim-e2l2 ARENA=7               random arena 7 instead
+#   make sim-e2l2 LAYOUT=7               random layout 7 instead
 sim-e2l2 sim-e2l3: sim-build
 	xhost +local: >/dev/null
 	$(SIM_DOCKER) -e FRESH=$(FRESH) -e START="$(START)" -e SEED=$(SEED) --name $(CONTAINER) $(IMAGE) \
-	  bash -c 'source install/setup.bash && sim/event2_sim.sh $(subst sim-e2l,,$@) $(ARENA)'
+	  bash -c 'source install/setup.bash && sim/event2_sim.sh $(subst sim-e2l,,$@) $(LAYOUT)'
 
-# Event 3 with physics (MuJoCo), on the arena of the competition page's picture. The log says what
-# really happened to the crates (PICKED UP, DROPPED, ..., SCORE). Ctrl-C to stop.
-#   make sim-e3               the whole mission, pushing each crate against its match (50 points)
-#   make sim-e3 PLACE=stack   stacking them (100 points)
-#   make sim-e3 CRATE=2       only pick up one green crate, 0-3, from right in front of it
+# Event 3 with physics (MuJoCo), on the arena of the competition page's picture, the way it runs on the
+# robot: first the mapping run (saved to sim_runs/event3/, or sim_runs/event3_layoutN/), then the
+# scored run with that map. A map already saved there is reused; FRESH=1 maps again. The log says
+# what really happened to the crates (PICKED UP, DROPPED, ..., SCORE). Ctrl-C to stop.
+#   make sim-e3               stacking each crate on its match (100 points)
+#   make sim-e3 PLACE=touch   pushing them together instead (50 points)
+#   make sim-e3 LAYOUT=7      random crate positions and IDs no. 7, instead of the picture's
+#   make sim-e3 CRATE=2       no mapping: only pick up one green crate, 0-3, from right in front of it
 CRATE ?=
-PLACE ?= touch
+PLACE ?= stack
 sim-e3: sim-build
 	xhost +local: >/dev/null
-	$(SIM_DOCKER) --name $(CONTAINER) $(IMAGE) bash -c 'source install/setup.bash && ros2 launch sim/warehouse_sim.launch.py place:=$(PLACE) $(if $(CRATE),crate:=$(CRATE))'
+	$(SIM_DOCKER) -e FRESH=$(FRESH) --name $(CONTAINER) $(IMAGE) bash -c 'source install/setup.bash && \
+	  $(if $(CRATE),ros2 launch sim/warehouse_sim.launch.py crate:=$(CRATE) $(if $(LAYOUT),layout:=$(LAYOUT)),sim/event3_sim.sh $(PLACE) $(LAYOUT))'
 
 # Global (initial) localization on random mazes: each trial makes a new maze, starts the fake
 # MBot at a random pose and checks the pose localization_node finds with no '2D Pose Estimate'.

@@ -13,7 +13,8 @@ def generate_launch_description():
         package='mbot_slam',
         executable='slam_node',
         name='slam_node',
-        output='screen'
+        output='screen',
+        parameters=[{'keep_walls': ParameterValue(LaunchConfiguration('keep_walls'), value_type=float)}],
     )
 
     navigation_node = Node(
@@ -41,7 +42,8 @@ def generate_launch_description():
         executable='exploration_node',
         name='exploration_node',
         output='screen',
-        parameters=[{'return_after_sec': ParameterValue(LaunchConfiguration('return_after_sec'),
+        parameters=[{'look_first': ParameterValue(LaunchConfiguration('look_first'), value_type=str),
+                     'return_after_sec': ParameterValue(LaunchConfiguration('return_after_sec'),
                                                          value_type=float)}],
         remappings=[('/map', map_topic)],
     )
@@ -49,6 +51,10 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('map_topic', default_value='/map',
                               description='map for navigation_node and exploration_node'),
+        DeclareLaunchArgument('keep_walls', default_value='0.0',
+                              description="slam_node: beams don't erase walls this close before their end, m (Event 3)"),
+        DeclareLaunchArgument('look_first', default_value='',
+                              description='exploring: look from here first, "x y deg, x y deg, ..." (map frame)'),
         DeclareLaunchArgument('return_after_sec', default_value='0.0',
                               description='exploration_node heads home this long after the start (0 = never)'),
         # Event 2 controller behaviour, off for everything else (Event 3 and the labs)

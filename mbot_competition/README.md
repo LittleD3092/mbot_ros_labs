@@ -11,9 +11,9 @@ Competition-specific mission logic, navigation, and SLAM are maintained in `mbot
 - **Event 2 Level 2:** Ordered AprilTag patrol using surveyed tag positions.
 - **Event 2 Level 3:** Localization recovery by a lidar search of the saved map; AprilTags settle ties.
 - **AprilTag mapping:** `tag_mapper` records tag positions in the map frame.
-- **Event 3:** Warehouse mission and forklift service adapter.
+- **Event 3:** Warehouse mapping, the pick-and-stack mission, and the forklift controller.
 
-Event 1 has been run on the robot. The current Event 2 code and Event 3 have not been field-tested yet. Competition-specific routes, surveyed tag positions, crate mappings, forklift geometry, and safe servo travel limits must be verified before use.
+Events 1 and 2 have been run on the robot. Event 3 has only been run in the simulator. Competition-specific routes, surveyed tag and crate positions, forklift geometry, and safe servo travel limits must be verified before use.
 
 ---
 
@@ -195,10 +195,7 @@ The accuracy run saves the map to `~/mbot_ros_labs/mbot_nav/maps/competition_map
 another launch uses it by name (`map_name:=competition_map_e1`).
 
 The accuracy launch saves the generated map after the mission. Verify the configured save location in `event1.launch.py`.
-Event 2 doesn't use this map (its Level 1 saves its own). For reuse by Event 3, the map must be available in:
-```text
-mbot_nav/maps/
-```
+Events 2 and 3 don't use this map (their mapping runs save their own).
 The map YAML and its associated image file must both be present. The map name used in later launches is the filename without `.yaml`.
 
 ---
@@ -264,7 +261,7 @@ with viewpoints left: `explore_time:=240` leaves more for the patrol. In RViz, a
 display on `/wall_viewpoints` (sim/sim_tags.rviz has one).
 
 `event2.launch.py` turns on two controller options. They are off by default in `mbot_nav`'s
-exploration and navigation launches, so Events 1 and 3 don't use them:
+exploration and navigation launches, so Event 1 doesn't use them (Event 3 does):
 
 - `use_wall_map`: near walls the controller tracks the path with a short lookahead. Pure pursuit
   cut corners by 1-3 cm and clipped wall ends on paths at the planner's 11 cm fallback clearance.
@@ -393,16 +390,17 @@ This step can be performed before the competition timer starts.
 **1. Start preliminary mapping**
 
 ```bash
-ros2 launch mbot_competition event3_mapping.launch.py
+ros2 launch mbot_competition event3_explore.launch.py
 ```
 
-Setting up, the exploration run it needs first, and stacking or touching: [EVENT3.md](EVENT3.md).
+Take the fork's rack off first, and start at START, facing the right of the competition page's picture.
+Setting up, and stacking or touching: [EVENT3.md](EVENT3.md).
 
-This launch starts the hardware, map-based localization/navigation, camera, and AprilTag detector required by the warehouse mission.
 This launch starts:
 - Robot hardware and LiDAR.
 - SLAM and navigation.
-- Autonomous frontier exploration.
+- Camera and AprilTag detector, recording every crate's place and IDs.
+- Autonomous exploration until all 8 crates are found.
 - Foxglove bridge for visualization.
 
 **2. Complete exploration**
@@ -411,31 +409,25 @@ Allow the robot to explore the warehouse and return to its starting position.
 
 The exploration node should report that exploration is complete.
 
-**3. Save the warehouse map**
+**3. Check the warehouse map**
 
-The intended map output is:
+The launch saves the map and the crates by itself when exploration is complete:
 
 ```text
 mbot_nav/maps/event3_warehouse_map.yaml
 mbot_nav/maps/event3_warehouse_map.pgm
+mbot_nav/maps/event3_warehouse_map_tags.yaml
 ```
 
-Verify that both files exist:
+Verify that all three files are new, and that every crate was found exactly once. `MAP AGAIN` means crates
+are missing, or the robot lost its place while mapping:
 
 ```bash
-ls -lh ~/mbot_ros_labs/src/mbot_nav/maps/event3_warehouse_map.*
+ls -lh ~/mbot_ros_labs/mbot_nav/maps/event3_warehouse_map*
+ros2 run mbot_competition check_survey
 ```
 
-**4. Build the workspace**
-
-After saving the map, rebuild the competition workspace so the map is available to installed launch files:
-
-```bash
-cd ~/mbot_ros_labs
-source /opt/ros/jazzy/setup.bash
-source ~/mbot_ws/install/setup.bash
-colcon build --symlink-install
-```
+No `colcon build` is needed: the mission loads these files by their path.
 
 ### Stage 2: Autonomous Warehouse Mission
 
@@ -445,12 +437,13 @@ Once the preliminary map has been saved and verified, prepare the warehouse miss
 
 Before running, verify:
 
-- The warehouse map exists in `mbot_nav/maps/`.
+- The warehouse map and its `_tags.yaml` exist in `mbot_nav/maps/`.
 - Camera calibration is correct.
 - AprilTag family, IDs, and physical sizes match the official competition tags.
-- Crate identities and source/target positions are surveyed.
-- Approach poses and forklift geometry are verified.
-- Four crate pairs are configured in `competition.yaml`.
+- No crate has moved since the mapping run: the crates' places and IDs come from it.
+- `event3.red_from_x` in `competition.yaml` separates the green crates (left) from the red ones (right).
+- `event3.place` in `competition.yaml` is `stack` (100 points a pair) or `touch` (50).
+- The fork is set up (`config/forklift.yaml`, see [EVENT3.md](EVENT3.md)), and the rack is back on, all the way down.
 
 **2. Start the Event 3 warehouse mission**
 
@@ -462,11 +455,11 @@ source ~/mbot_ws/install/setup.bash
 source ~/mbot_ros_labs/install/setup.bash
 ```
 
-Launch the warehouse mission using the saved map:
+Launch the warehouse mission. It loads the map and crates saved in Stage 1; for others, give the map's
+full path without `.yaml` (`map_name:=/full/path/name`), with `name_tags.yaml` next to it:
 
 ```bash
-ros2 launch mbot_competition event3.launch.py \
-  map_name:=event3_warehouse_map
+ros2 launch mbot_competition event3.launch.py
 ```
 
 This launch starts the hardware, map-based localization and navigation, camera, AprilTag detector, and warehouse mission runner.
@@ -482,7 +475,7 @@ The mission is designed to:
 - Lower and stack the crate.
 - Repeat for all four crate pairs.
 
-**Important limitation:** Autonomous pick-and-stack execution requires verified crate identities, surveyed approach poses, and forklift geometry. The forklift service adapter alone is not a complete warehouse manipulation planner.
+**Important limitation:** the mission has only been run in the simulator so far. Before relying on it, test on the robot that the fork picks up a crate, and for stacking, that a lifted crate clears another one.
 
 Preliminary mapping and the scored warehouse mission are separate runs. Do not start the scored mission until the map and all mission configurations have been verified. Test the complete operation in a controlled environment before competition use.
 
@@ -496,18 +489,15 @@ Install and configure `mbot_servo_lib` using its own README before attempting ha
 
 Only enable the hardware after verifying the mechanism, servo connection, mechanical limits, and clearances.
 
-Start the controller with calibrated values:
+Heights are in mm above the bottom, in `config/forklift.yaml`. The bottom is wherever the fork is when
+the controller starts, so **the fork must be all the way down**. Set `enable_hardware: true` there and
+check `counts_per_mm` once, as the file describes. `event3.launch.py` starts the controller by itself;
+to try it alone:
 
 ```bash
 ros2 run mbot_competition forklift_controller --ros-args \
-  -p enable_hardware:=true \
-  -p port:=/dev/ttyAMA0 \
-  -p servo_id:=1 \
-  -p lower_position:=CALIBRATED_LOWER_COUNT \
-  -p lift_position:=CALIBRATED_LIFT_COUNT
+  --params-file ~/mbot_ros_labs/mbot_competition/config/forklift.yaml
 ```
-
-Replace the calibration placeholders with verified servo positions.
 
 ### Forklift Services
 

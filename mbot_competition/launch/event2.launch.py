@@ -89,6 +89,8 @@ def generate_launch_description():
         launch_arguments={'map_topic': '/map_nav',   # SLAM's map plus the tag boxes
                           # head home after explore_time whatever is left: the 10 minutes
                           # cover the patrol too
+                          'look_first': LaunchConfiguration('look_first'),
+                          'keep_walls': LaunchConfiguration('keep_walls'),
                           'return_after_sec': LaunchConfiguration('explore_time'),
                           'use_wall_map': 'true', 'stop_at_corners': 'true'}.items(),
         condition=is_explore,
@@ -173,14 +175,17 @@ def generate_launch_description():
     # rest before going home, so tag boxes beside the path are not missed
     wall_checker = Node(package='mbot_competition', executable='wall_checker', name='wall_checker',
                         output='screen', condition=is_explore,
-                        parameters=[{'required_pairs': ParameterValue(LaunchConfiguration('required_pairs'),
+                        parameters=[{'floor_first': ParameterValue(LaunchConfiguration('floor_first'), value_type=bool),
+                                     'boxes_per_pair': ParameterValue(LaunchConfiguration('boxes_per_pair'), value_type=int),
+                                     'required_pairs': ParameterValue(LaunchConfiguration('required_pairs'),
                                                                       value_type=int)}])
 
     # Level 1: save the map once exploration_node reports it is back home. It has no completion
     # topic, so watch its log for the line it repeats from then on, and save only the first time.
     map_saver = ExecuteProcess(
         cmd=['ros2', 'run', 'nav2_map_server', 'map_saver_cli', '-f', map_name,
-             '--free', '0.196'],  # default 0.25 loads unknown space (205) as free
+             '--free', '0.196',  # default 0.25 loads unknown space (205) as free
+             '--ros-args', '-p', 'save_map_timeout:=20.0'],  # the default 2 s is too short on a busy computer
         output='screen',
     )
     map_saved = []
@@ -227,6 +232,13 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument('grow', default_value='0.0',
                               description='extra room (m) the planner keeps, e.g. 0.04 with the fork on'),
+        DeclareLaunchArgument('keep_walls', default_value='0.0',
+                              description="slam_node: beams don't erase walls this close before their end, m (Event 3)"),
+        DeclareLaunchArgument('look_first', default_value='',
+                              description='exploring: look from here first, "x y deg, x y deg, ..." (map frame)'),
+        DeclareLaunchArgument('floor_first', default_value='false',
+                              description='look for boxes on all the floor before along the walls (Event 3)'),
+        DeclareLaunchArgument('boxes_per_pair', default_value='1', description='boxes with the same IDs (Event 3: 2)'),
         DeclareLaunchArgument(
             'required_pairs',
             default_value='4',

@@ -69,6 +69,7 @@ def matrix_to_quat(m):
 
 class Box:
     z = 0.0   # bottom above the floor: physics_mbot.py raises and stacks them
+    tag_shift = 0.0   # m: tags glued on this far right of the middle (seen from the front)
 
     def __init__(self, x, y, yaw_deg, faces):
         self.x, self.y, self.yaw = float(x), float(y), math.radians(float(yaw_deg))
@@ -141,7 +142,7 @@ def visible_tags(boxes, world, cx, cy, cth, rng=None):
         for tag_id, face in box.tags:
             a = box.yaw + face
             n = np.array([math.cos(a), math.sin(a)])          # out of the tag's face
-            c = np.array([box.x, box.y]) + BOX_SIZE / 2 * n    # tag centre
+            c = np.array([box.x, box.y]) + BOX_SIZE / 2 * n + box.tag_shift * np.array([-n[1], n[0]])   # tag centre
             v = c - np.array([cx, cy])
             d2 = float(np.linalg.norm(v))
             z, x, y = float(v @ f), float(v @ r), CAM_HEIGHT - TAG_HEIGHT - box.z   # optical y points down
@@ -156,15 +157,22 @@ def visible_tags(boxes, world, cx, cy, cth, rng=None):
             if u - hu < 0 or u + hu > WIDTH or w - hv < 0 or w + hv > HEIGHT:
                 continue
             # Line of sight: no wall, and no other box, in between
-            ang = math.atan2(v[1], v[0])
-            if np.isfinite(world.cast(cx, cy, [ang], 0.0, max(d2 - 0.03, 0.0))[0]):
-                continue
-            ts = np.linspace(0.0, d2, max(2, int(d2 / 0.01)))[:-3]
-            px, py = cx + ts * v[0] / d2, cy + ts * v[1] / d2
-            # (to the printed tag's bottom, middle and top: a raised crate can hide only its top)
-            if any(np.any(b.contains(px, py) & (h >= b.z) & (h <= b.z + 0.018 + BOX_SIZE))
-                   for b in boxes if b is not box for top in (-0.045, 0.0, 0.045)
-                   for h in [CAM_HEIGHT + (box.z + TAG_HEIGHT + top - CAM_HEIGHT) * ts / d2]):
+            # (to the printed tag's left, middle and right, and bottom, middle and top: hiding a part is enough)
+            hidden = False
+            for side in (-0.045, 0.0, 0.045):
+                w2 = v + side * np.array([-n[1], n[0]])
+                far = float(np.linalg.norm(w2))
+                if np.isfinite(world.cast(cx, cy, [math.atan2(w2[1], w2[0])], 0.0, max(far - 0.03, 0.0))[0]):
+                    hidden = True
+                    break
+                ts = np.linspace(0.0, 1.0, max(2, int(far / 0.01)))[:-3]
+                px, py = cx + ts * w2[0], cy + ts * w2[1]
+                if any(np.any(b.contains(px, py) & (h >= b.z) & (h <= b.z + 0.018 + BOX_SIZE))
+                       for b in boxes if b is not box for top in (-0.045, 0.0, 0.045)
+                       for h in [CAM_HEIGHT + (box.z + TAG_HEIGHT + top - CAM_HEIGHT) * ts]):
+                    hidden = True
+                    break
+            if hidden:
                 continue
             if rng is not None:
                 x, y, z = (q + rng.normal(0.0, POS_NOISE) for q in (x, y, z))

@@ -1,11 +1,12 @@
 """Self-check, physics sim: picks up each green crate from starts up to 3 cm and 8 deg off.
-python3 sim/test_crate_pick.py [runs] (sourced workspace, its own ROS_DOMAIN_ID)."""
+python3 sim/test_crate_pick.py [runs] [tag glued on this far off, mm] [prong width, mm] (sourced workspace, its own ROS_DOMAIN_ID)."""
 import math, os, random, re, subprocess, sys, tempfile, time
 SIM = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SIM)
 import warehouse
 
 runs, d = int(sys.argv[1]) if len(sys.argv) > 1 else 8, tempfile.mkdtemp()
+shift, width = (float(a) / 1000 for a in (sys.argv[2:] + ['0', '28'][len(sys.argv[2:]):])[:2])
 rnd, bad = random.Random(3), 0
 for i in range(runs):
     warehouse.write(d, without=[1] if i % 4 == 0 else [])
@@ -15,6 +16,7 @@ for i in range(runs):
     log = open(f'{d}/robot.log', 'w+')
     robot = subprocess.Popen(['python3', f'{SIM}/physics_mbot.py', '--ros-args', '-p', f'map_yaml:={d}/world.yaml',
                               '-p', f'tags_yaml:={d}/boxes.yaml', '-p', f'seed:={i}', '-p', f'start_x:={x:.4f}',
+                              '-p', f'tag_shift:={shift * (-1) ** (i // 4)}', '-p', f'prong_width:={width}',
                               '-p', f'start_y:={y:.4f}', '-p', f'start_theta:={yaw:.4f}'], stdout=log, stderr=log)
     try:
         time.sleep(4)

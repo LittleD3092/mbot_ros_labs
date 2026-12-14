@@ -59,6 +59,7 @@ except ImportError as e:
              f'Install it with: sudo apt install python3-{e.name}')
 
 import rclpy
+from rclpy.time import Time
 import rclpy.duration
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -257,6 +258,9 @@ class FakeMBot(Node):
         tfs.append(t)
         self.static_tf_pub.sendTransform(tfs)
 
+    def fork_hides(self, corners):
+        return False      # no fork here: physics_mbot.py
+
     def publish_camera(self, stamp):
         """What apriltag_ros publishes: a /detections entry and TF camera -> tag for each tag read."""
         Detection, DetectionArray = self.det_types
@@ -267,6 +271,8 @@ class FakeMBot(Node):
         r = self.robot
         for tag_id, (x, y, z), q, corners in fake_camera.visible_tags(
                 self.boxes, self.world, *fake_camera.camera_pose(r.x, r.y, r.theta), self.rng):
+            if self.fork_hides(corners):
+                continue
             det = Detection()
             det.family = 'tagCustom48h12'
             det.id = tag_id
@@ -312,7 +318,7 @@ class FakeMBot(Node):
         half = fake_camera.BOX_SIZE / 2
         for k, b in enumerate(self.boxes):
             m = marker('box', k, Marker.CUBE)
-            place(m, *self.to_start_frame(b.x, b.y, b.yaw)[:2], 0.059, self.to_start_frame(0, 0, b.yaw)[2])
+            place(m, *self.to_start_frame(b.x, b.y, b.yaw)[:2], b.z + 0.059, self.to_start_frame(0, 0, b.yaw)[2])
             m.scale.x = m.scale.y = fake_camera.BOX_SIZE
             m.scale.z = 0.118
             m.color.r, m.color.g, m.color.b, m.color.a = 0.6, 0.4, 0.2, 0.9
@@ -322,19 +328,20 @@ class FakeMBot(Node):
                 fx, fy, fyaw = self.to_start_frame(b.x + (half + 0.002) * math.cos(a),
                                                    b.y + (half + 0.002) * math.sin(a), a)
                 m = marker('tag', 4 * k + side, Marker.CUBE)
-                place(m, fx, fy, fake_camera.TAG_HEIGHT, fyaw)
+                place(m, fx, fy, b.z + fake_camera.TAG_HEIGHT, fyaw)
                 m.scale.x, m.scale.y, m.scale.z = 0.004, 0.09, 0.09
                 on = tag_id in seen
                 m.color.r, m.color.g, m.color.b, m.color.a = (0.1, 1.0, 0.1, 1.0) if on else (0.9, 0.9, 0.9, 1.0)
                 arr.markers.append(m)
                 lx, ly, _ = self.to_start_frame(b.x + 0.13 * math.cos(a), b.y + 0.13 * math.sin(a), a)
                 m = marker('label', 4 * k + side, Marker.TEXT_VIEW_FACING)
-                place(m, lx, ly, 0.2, 0.0)
+                place(m, lx, ly, b.z + 0.2, 0.0)
                 m.text, m.scale.z = str(tag_id), 0.08
                 m.color.r = m.color.g = m.color.b = m.color.a = 1.0
                 arr.markers.append(m)
         # Camera field of view and range, in base_link
         m = marker('camera', 0, Marker.LINE_STRIP, 'base_link')
+        m.header.stamp = Time().to_msg()       # 0: the latest TF. map -> odom lags behind `stamp`
         hf = math.atan2(fake_camera.WIDTH / 2, fake_camera.FX)
         pts = [(fake_camera.CAM_X, 0.0)] + [
             (fake_camera.CAM_X + fake_camera.MAX_RANGE * math.cos(t), fake_camera.MAX_RANGE * math.sin(t))

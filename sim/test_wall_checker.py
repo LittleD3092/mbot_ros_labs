@@ -12,6 +12,7 @@ import numpy as np
 import rclpy
 from geometry_msgs.msg import TransformStamped
 from nav_msgs.msg import OccupancyGrid
+from visualization_msgs.msg import Marker, MarkerArray
 
 from mbot_competition import wall_checker as wc
 
@@ -114,6 +115,41 @@ def main():
     node.seen[:] = False
     node.publish_viewpoints()
     assert node.tags_found and not node.vps, 'all 4 pairs: no viewpoints'
+    # Event 3: both crates of every pair, in two places; one crate mapped twice isn't two
+    def boxes(*places):
+        out = MarkerArray()
+        for ids, x in places:
+            out.markers.append(Marker(ns='ids', text=f'tags {ids}'))
+            out.markers[-1].pose.position.x = x
+        return out
+    node.tags_found, node.required_pairs, node.boxes_per_pair = False, 2, 2
+    node.on_tag_boxes(boxes(('1/2', 0.0), ('3/4', 0.1), ('1', 1.0), ('3/4', 0.4)))
+    assert not node.tags_found, '3/4 mapped twice, 0.3 m apart, is one crate'
+    node.on_tag_boxes(boxes(('1/2', 0.0), ('3/4', 0.1), ('1', 1.0), ('4', 1.1)))
+    assert node.tags_found, 'both crates of both pairs found'
+    # floor_first: the floor's viewpoints, and the walls' marked as for later
+    node.tags_found, node.floor_first = False, True
+    node.on_map(room())
+    node.seen[:], node.vps, sent = False, [], []
+    node.vp_pub.publish = sent.append
+    node.publish_viewpoints()
+    assert node.floor_vps and all(node.floor_mask[v[3], v[4]].all() for v in node.floor_vps), node.floor_vps
+    assert node.vps and all(node.walls()[v[3], v[4]].all() for v in node.vps), node.vps
+    assert [p.position.z > 0 for p in sent[0].poses] == [False] * len(node.floor_vps) + [True] * len(node.vps)
+    # floor_first: a box hides what is behind it, also what counted as seen before it was found
+    node.tags_found, node.found, node.boxes = False, [], []
+    node.on_map(room())
+    node.seen[:], node.cam = True, (0.6, 0.75)
+    box = Marker(ns='box')
+    box.pose.position.x, box.pose.position.y, box.pose.orientation.w = 1.2, 0.75, 1.0
+    node.on_tag_boxes(MarkerArray(markers=[box]))
+    node.on_map(room())
+    behind, beside = node.to_rc(1.5, 0.75), node.to_rc(1.2, 1.1)
+    assert not node.seen[behind] and node.seen[beside], 'hidden behind the box, seen beside it'
+    node.on_map(room())
+    node.seen[behind] = True
+    node.on_map(room())
+    assert node.seen[behind], 'a known box takes nothing back'
     print('wall_checker self-check OK')
     node.destroy_node()
     rclpy.shutdown()

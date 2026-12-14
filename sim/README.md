@@ -16,8 +16,10 @@ make sim-explore SIM_FORK=true   # with the forklift: it can hit walls (BUMP war
 make sim-e2l1                    # Event 2 Level 1: same as sim-explore (same nodes as event2.launch.py)
 make sim-e2l2                    # Event 2 Level 2: Level 1 (saved to sim_runs/event2), then the patrol
 make sim-e2l3                    # Event 2 Level 3: Level 1, then recovery from a random spot (START="x y theta")
-make sim-e3                      # Event 3 with physics: the whole mission, crates pushed together (50 points a pair)
-make sim-e3 PLACE=stack          # ... stacked instead (100); CRATE=0..3 only picks up that green one
+make sim-e2l2 LAYOUT=7           # ... in random maze no. 7 (also for sim-e2l1 and sim-e2l3)
+make sim-e3                      # Event 3 with physics: mapping run (saved to sim_runs/event3), then stacking (100 points a pair)
+make sim-e3 PLACE=touch          # ... pushed together instead (50); CRATE=0..3 only picks up that green one
+make sim-e3 LAYOUT=7             # ... random crate positions and IDs no. 7, instead of the competition page's picture
 make shell                       # another terminal in the same container
 ```
 

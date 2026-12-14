@@ -34,7 +34,8 @@ MAX_STEER = math.radians(20)     # off the line at most: the tag stays in the ca
 # At the gate. The prongs have 2 mm beside them in the pallet's slots, and what has to fit first is their tips:
 # 1 deg moves those 3 mm, which can add to the sideways error or cancel it.
 TIPS = 0.16                      # m, robot's centre to the prongs' tips (Rack v7_3; 0.185 with v5)
-TIP_OK, LATERAL_OK, HEADING_OK = 0.0015, 0.003, math.radians(1.0)
+FIT = (0.0015, 0.003, math.radians(1.0))     # off at the tips (m), sideways (m), turned: into the slots
+LOOSE = (0.020, 0.015, math.radians(8.0))    # setting a crate down on another: it only has to stay on
 BACK_TO = 0.40                   # m from the face: room to line up again (less where a wall is behind)
 ALPHA = 0.2                      # weight of a new sighting in the average
 JUMP = 0.10                      # m: a sighting this far off is another crate with the same ID
@@ -46,11 +47,12 @@ def wrap(a):
     return math.atan2(math.sin(a), math.cos(a))
 
 
-def steer(lateral, heading, backwards=False):
-    """(v, w) along the line. lateral: m left of it; heading: rad off it, + = left."""
+def steer(lateral, heading, backwards=False, left=math.inf):
+    """(v, w) along the line. lateral: m left of it; heading: rad off it, + = left. left: m to go,
+    slower at the end, so that reacting late doesn't push the crate."""
     want = max(-MAX_STEER, min(MAX_STEER, -8.0 * lateral)) * (-1 if backwards else 1)
     err = wrap(want - heading)
-    v = SPEED * max(0.0, 1.0 - abs(err) / math.radians(20))   # turn first, then drive
+    v = min(SPEED, max(0.015, left)) * max(0.0, 1.0 - abs(err) / math.radians(20))   # turn first, then drive
     return (-v if backwards else v), max(-TURN, min(TURN, 3.0 * err))
 
 
@@ -131,12 +133,13 @@ class CrateDock:
         msg.linear.x, msg.angular.z = float(v), float(w)
         self.cmd.publish(msg)
 
-    def run(self, stop, gate=0.20, tries=8, timeout=90.0):
+    def run(self, stop, gate=0.20, tries=8, timeout=90.0, allowed=FIT):
         """Drive until the robot's centre is `stop` m from the face. True if it got there lined up."""
         log, end = self.node.get_logger(), time.monotonic() + timeout
         seen_by = time.monotonic() + 5.0
         back, passed = False, False
         gate = max(gate, stop)
+        tip_ok, lateral_ok, heading_ok = allowed
         try:
             while rclpy.ok() and time.monotonic() < end:
                 rclpy.spin_once(self.node, timeout_sec=0.05)
@@ -160,8 +163,8 @@ class CrateDock:
                     back = False
                 if not passed and dist <= gate:
                     tip = lateral + TIPS * math.sin(heading)
-                    ok = abs(tip) <= TIP_OK and abs(lateral) <= LATERAL_OK and abs(heading) <= HEADING_OK
-                    if not ok and abs(lateral) <= TIP_OK:
+                    ok = abs(tip) <= tip_ok and abs(lateral) <= lateral_ok and abs(heading) <= heading_ok
+                    if not ok and abs(lateral) <= min(tip_ok, lateral_ok):
                         self.send(0.0, math.copysign(max(0.15, min(TURN, 3.0 * abs(heading))), -heading))
                         continue          # on the line, only turned: the fork is still clear of the crate
                     if not ok:
@@ -177,7 +180,7 @@ class CrateDock:
                     log.info(f'At the crate: {dist * 100:.1f} cm from the face, {lateral * 1000:.1f} mm and '
                              f'{math.degrees(heading):.1f} deg off the line, tips {(lateral + TIPS * math.sin(heading)) * 1000:.1f} mm')
                     return True
-                self.send(*steer(lateral, heading))
+                self.send(*steer(lateral, heading, left=dist - stop))
             log.error('Timeout lining up with the crate')
             return False
         finally:
@@ -200,9 +203,12 @@ class CrateDock:
             self.look()
         return self.sightings > before + 2
 
-    def back_off(self, dist, timeout=20.0):
-        """Back straight out along the line until `dist` from where the face was, or a wall is close behind."""
-        end, self.limit = time.monotonic() + timeout, math.inf
+    def back_off(self, dist, timeout=20.0, further=False):
+        """Back straight out along the line until `dist` from where the face was, or a wall is close behind.
+        further: from where the last one ended, so a wall found then still counts (the lidar may not see it now)."""
+        end = time.monotonic() + timeout
+        if not further:
+            self.limit = math.inf
         try:
             while rclpy.ok() and time.monotonic() < end:
                 rclpy.spin_once(self.node, timeout_sec=0.05)
@@ -212,6 +218,21 @@ class CrateDock:
                 if e[0] >= dist or not self.may_back(e[0]):
                     return True
                 self.send(*steer(e[1], e[2], backwards=True))
+            return False
+        finally:
+            self.send()
+
+    def go_in(self, dist, timeout=20.0):
+        """Drive along the line again until `dist` from where the face was, the crate on the fork."""
+        end = time.monotonic() + timeout
+        try:
+            while rclpy.ok() and time.monotonic() < end:
+                rclpy.spin_once(self.node, timeout_sec=0.05)
+                e = self.error()
+                if e and e[0] <= dist:
+                    return True
+                if e:
+                    self.send(*steer(e[1], e[2], left=e[0] - dist))
             return False
         finally:
             self.send()

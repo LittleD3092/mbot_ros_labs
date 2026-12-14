@@ -4,18 +4,18 @@
 # recovery (Level 3, from START or a random free spot). Run from the workspace root in the sim
 # container (make sim-e2l2 / make sim-e2l3 do).
 #
-#   sim/event2_sim.sh 2 [ARENA]     Level 1 (unless already done), then Level 2
-#   sim/event2_sim.sh 3 [ARENA]     Level 1 (unless already done), then Level 3
-# Env: FRESH=1 explore again even if sim_runs/event2[_arenaN] has a Level 1 map;
+#   sim/event2_sim.sh 2 [LAYOUT]     Level 1 (unless already done), then Level 2
+#   sim/event2_sim.sh 3 [LAYOUT]     Level 1 (unless already done), then Level 3
+# Env: FRESH=1 explore again even if sim_runs/event2[_layoutN] has a Level 1 map;
 #      START="x y theta" Level 3 start (world frame); SEED=n repeatable random Level 3 start.
 set -m   # own process groups, so the Level 1 launch can be stopped with SIGINT
 LEVEL=$1
-ARENA=$2
-OUT=sim_runs/event2${ARENA:+_arena$ARENA}
+LAYOUT=$2
+OUT=sim_runs/event2${LAYOUT:+_layout$LAYOUT}
 mkdir -p "$OUT"
 
-if [ -n "$ARENA" ]; then
-  python3 sim/random_maze.py "$ARENA" "$OUT/arena" > "$OUT/arena.txt"
+if [ -n "$LAYOUT" ]; then
+  python3 sim/random_maze.py "$LAYOUT" "$OUT/arena" > "$OUT/arena.txt"
   read -r X0 Y0 TH0 <<< "$(grep '^start:' "$OUT/arena.txt" | sed 's/[a-z:=]//g')"
   WORLD=$OUT/arena/world.yaml BOXES=$OUT/arena/boxes.yaml
 else
@@ -36,7 +36,8 @@ if [ -n "$FRESH" ] || [ ! -f "$OUT/map.yaml" ]; then
     kill -0 $L1 2>/dev/null || { echo "Level 1 stopped before exploring was done"; exit 1; }
     sleep 2
   done
-  ros2 run nav2_map_server map_saver_cli -f "$OUT/map" --free 0.196   # as event2.launch.py
+  ros2 run nav2_map_server map_saver_cli -f "$OUT/map" --free 0.196 --ros-args -p save_map_timeout:=20.0   # as event2.launch.py
+  [ -f "$OUT/map.yaml" ] || { echo "The map was not saved: run it again"; kill -INT $L1; wait $L1; exit 1; }
   cp "$BOXES" "$OUT/level1_boxes.yaml"
   kill -INT $L1; wait $L1
   echo "== Level 1 done: $(grep -c . "$OUT/tags.yaml") lines of tags in $OUT/tags.yaml"

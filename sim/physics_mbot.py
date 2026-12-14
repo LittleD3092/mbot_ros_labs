@@ -38,6 +38,8 @@ CRATE_MASS = 0.15                 # guess
 # ---- Fork, from Rack v7_3.stl (prongs 28 mm wide, 16 mm apart, 5 mm thick, 75 mm long)
 PLATE_X = (0.070, 0.085)          # robot frame. 0.085 measured with rack v4_3: check on v7
 PRONG_LEN, PRONG_Y, PRONG_Z = 0.075, (0.008, 0.036), (0.003, 0.008)
+# The rounded tips: (m from the tip, half width less than the prong's)
+TIP = ((0.0003, 0.0076), (0.001, 0.0058), (0.002, 0.0041), (0.004, 0.0021), (0.006, 0.0009), (0.010, 0.0))
 PLATE_HALF, POST_Y, RACK_H = 0.059, (-0.039, -0.020), 0.174
 GROUND_GAP = 0.002                # guess: under the rack when it's all the way down
 LIFT_SPEED, LIFT_FORCE = 0.04, 20.0    # guess: m/s, N
@@ -74,6 +76,13 @@ def box(name, x, y, z, extra=''):
     return f'<geom name="{name}" type="box" pos="{c[0]} {c[1]} {c[2]}" size="{h[0]} {h[1]} {h[2]}" {extra}/>'
 
 
+def prong(name, middle, half):
+    """(mesh, geom): one prong with its rounded tip."""
+    outline = [(PLATE_X[1], half)] + [(PLATE_X[1] + PRONG_LEN - back, half - less) for back, less in reversed(TIP)]
+    v = ' '.join(f'{x} {middle + side * y} {GROUND_GAP + z}' for x, y in outline for side in (-1, 1) for z in PRONG_Z)
+    return f'<mesh name="{name}" vertex="{v}"/>', f'<geom name="{name}" type="mesh" mesh="{name}" mass="0.02" group="2"/>'
+
+
 def footprint_gap(a, b):
     """Gap (m) between two standing crates. (mj_geomDistance is mm off for nearly parallel boxes.)"""
     gaps = []
@@ -83,7 +92,7 @@ def footprint_gap(a, b):
     return max(gaps)
 
 
-def model_xml(world, boxes):
+def model_xml(world, boxes, prong_width):
     ids, pics = sorted({t for b in boxes for t, _ in b.tags}), tempfile.mkdtemp()
     tag_pngs(ids, pics)
     tags = ''.join(f'<texture name="tag{i}" type="2d" file="{pics}/tag{i}.png"/><material name="tag{i}" texture="tag{i}"/>' for i in ids)
@@ -105,16 +114,16 @@ def model_xml(world, boxes):
         crates += (f'<body name="crate{i}" pos="{b.x} {b.y} 0.0005" euler="0 0 {b.yaw}"><freejoint name="crate{i}"/>'
                    + ''.join(parts) + '</body>')
     g = GROUND_GAP
+    meshes, prongs = zip(*(prong(n, side * sum(PRONG_Y) / 2, prong_width / 2) for n, side in (('fork_l', 1), ('fork_r', -1))))
     fork = ''.join((
-        box('fork_l', (PLATE_X[1], PLATE_X[1] + PRONG_LEN), PRONG_Y, [g + z for z in PRONG_Z], 'mass="0.02"'),
-        box('fork_r', (PLATE_X[1], PLATE_X[1] + PRONG_LEN), [-y for y in PRONG_Y[::-1]], [g + z for z in PRONG_Z], 'mass="0.02"'),
-        box('fork_plate', PLATE_X, (-PLATE_HALF, PLATE_HALF), (g, g + 0.008), 'mass="0.02"'),
-        box('fork_post', PLATE_X, POST_Y, (g, g + RACK_H), 'mass="0.04"')))
+        *prongs,
+        box('fork_plate', PLATE_X, (-PLATE_HALF, PLATE_HALF), (g, g + 0.008), 'mass="0.02" group="2"'),
+        box('fork_post', PLATE_X, POST_Y, (g, g + RACK_H), 'mass="0.04" group="2"')))
     return f"""<mujoco><compiler angle="radian"/>
 <option timestep="0.002" cone="elliptic" impratio="10" integrator="implicitfast"/>
 <default><geom friction="0.4 0.005 0.0001" solref="0.004 1"/></default>
 <visual><headlight ambient="0.5 0.5 0.5"/><map znear="0.01"/><global offwidth="960" offheight="720"/></visual>
-<asset>{tags}</asset>
+<asset>{tags}{''.join(meshes)}</asset>
 <worldbody><light pos="0 0 3" dir="0 0 -1"/>
 <geom name="floor" type="plane" size="10 10 0.1" rgba="0.85 0.85 0.82 1"/>{walls}{crates}
 <body name="robot"><joint name="x" type="slide" axis="1 0 0"/><joint name="y" type="slide" axis="0 1 0"/>
@@ -130,11 +139,11 @@ def model_xml(world, boxes):
 class PhysicsRobot(DiffDrive):
     """DiffDrive (commands, acceleration limits, odometry) whose motion comes from MuJoCo."""
 
-    def __init__(self, old, world, boxes):
+    def __init__(self, old, world, boxes, prong_width):
         self.__dict__.update(old.__dict__)
         self.boxes = boxes
         world.near = lambda x, y: True
-        self.m = mujoco.MjModel.from_xml_string(model_xml(world, boxes))
+        self.m = mujoco.MjModel.from_xml_string(model_xml(world, boxes, prong_width))
         self.d = mujoco.MjData(self.m)
         self.adr = [self.m.joint(n).qposadr[0] for n in ('x', 'y', 'yaw')]
         self.dof = [self.m.joint(n).dofadr[0] for n in ('x', 'y', 'yaw')]
@@ -208,7 +217,8 @@ class WithCrates:
         self.world, self.robot = world, robot
 
     def cast(self, x, y, angles, range_min, range_max):
-        r = self.world.cast(x, y, angles, range_min, range_max)
+        # From 0, not range_min: what is closer blocks the beam, and gives no reading
+        r = self.world.cast(x, y, angles, 0.0, range_max)
         bot = self.robot
         rects = [(b.x, b.y, b.yaw, CUBE / 2, CUBE / 2) for b in bot.boxes
                  if getattr(b, 'z', 0.0) < LIDAR_HEIGHT < getattr(b, 'z', 0.0) + CRATE_H]
@@ -224,8 +234,9 @@ class WithCrates:
                 dx, dy = np.cos(angles - yaw), np.sin(angles - yaw)
                 tx, ty = np.sort([(-hx - ox) / dx, (hx - ox) / dx], axis=0), np.sort([(-hy - oy) / dy, (hy - oy) / dy], axis=0)
             near, far = np.maximum(tx[0], ty[0]), np.minimum(tx[1], ty[1])
-            hit = (near <= far) & (near > range_min)
+            hit = (near <= far) & (near > 0)
             r[hit] = np.minimum(r[hit], near[hit])
+        r[r < range_min] = np.inf
         return r
 
 
@@ -234,9 +245,10 @@ class PhysicsMBot(fake_mbot.FakeMBot):
         super().__init__()
         # Fork heights (m), as in config/forklift.yaml: carry, above a crate, set down on a crate
         self.heights = {'lift': 0.095, 'raise': 0.127, 'release': 0.1195, 'lower': 0.0}
+        shift = self.declare_parameter('tag_shift', 0.0).value
         for b in self.boxes:
-            b.movable, b.z = getattr(b, 'movable', True), 0.0
-        self.robot = PhysicsRobot(self.robot, self.world, self.boxes)
+            b.movable, b.z, b.tag_shift = getattr(b, 'movable', True), 0.0, shift
+        self.robot = PhysicsRobot(self.robot, self.world, self.boxes, self.declare_parameter('prong_width', PRONG_Y[1] - PRONG_Y[0]).value)
         self.solid.boxes_touching = lambda *_: []   # only walls count as a BUMP here
         self.waiting = None
         own = ReentrantCallbackGroup()   # in the default group, a waiting service stops the physics timer
@@ -250,6 +262,20 @@ class PhysicsMBot(fake_mbot.FakeMBot):
             self.viewer.cam.lookat[:] = self.robot.x, self.robot.y, 0.05
             self.viewer.cam.distance, self.viewer.cam.elevation = 1.2, -30
         self.get_logger().info('Physics on (MuJoCo)')
+
+    def fork_hides(self, corners):
+        """The raised fork is in front of a part of the tag (corners in pixels)."""
+        r, hit = self.robot, np.zeros(1, np.int32)
+        x, y, th = fake_camera.camera_pose(r.x, r.y, r.theta)
+        eye, fork = np.array([x, y, fake_camera.CAM_HEIGHT]), np.array([0, 0, 1, 0, 0, 0], np.uint8)   # geom group 2
+        us, vs = zip(*corners)
+        for u in np.linspace(min(us), max(us), 3):
+            for v in np.linspace(min(vs), max(vs), 3):
+                right, down = (u - fake_camera.CX) / fake_camera.FX, (v - fake_camera.CY) / fake_camera.FY
+                ray = np.array([math.cos(th) + right * math.sin(th), math.sin(th) - right * math.cos(th), -down])
+                if mujoco.mj_ray(r.m, r.d, eye, ray, fork, 1, -1, hit) >= 0:
+                    return True
+        return False
 
     def fork_service(self, height):
         async def go(_, response):            # rclpy only awaits real async functions, not lambdas
