@@ -90,7 +90,15 @@ private:
     {
         if (use_localization_) {
             try {
-                auto tf = tf_buffer_->lookupTransform("map", "base_footprint", rclcpp::Time(0));
+                // Latest map->odom with the latest odom->base. A plain lookup takes the last time both
+                // have: map->odom comes at 7.6 Hz, so that pose was ~150 ms old (220 at worst) on the
+                // robot, and with the 6 cm lookahead near walls it weaved along straight paths.
+                // Only with stop_at_corners: without it, Event 1's speed run spun at cut corners more
+                // often with the newer pose (sim: laps 31-42 s instead of 29-34 s).
+                auto tf = controller_.stop_at_corners
+                    ? tf_buffer_->lookupTransform("map", tf2::TimePointZero,
+                                                  "base_footprint", tf2::TimePointZero, "odom")
+                    : tf_buffer_->lookupTransform("map", "base_footprint", tf2::TimePointZero);
                 current_x_     = tf.transform.translation.x;
                 current_y_     = tf.transform.translation.y;
                 current_theta_ = yawFromQuaternion(tf.transform.rotation);

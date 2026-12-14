@@ -66,7 +66,9 @@ class CompetitionMission(Node):
         self.goal_pub = self.create_publisher(PoseStamped, self.goal_topic, 10)
         # Goal reached: within these of the goal (exploration_node uses 0.15 m too)
         self.goal_tolerance = float(self.mission.get('goal_tolerance_m', 0.15))
-        self.yaw_tolerance = float(self.mission.get('goal_yaw_tolerance_rad', 0.2))
+        # controller_node turns to within 0.05 rad. 0.2 here ended every goal ~11 deg short, so the
+        # 360 at a tag started off target
+        self.yaw_tolerance = float(self.mission.get('goal_yaw_tolerance_rad', 0.1))
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.cmd_pub = self.create_publisher(Twist, self.cmd_vel_topic, 10)
@@ -343,14 +345,15 @@ class CompetitionMission(Node):
         t = tf.transform.translation
         return math.sqrt(t.x * t.x + t.y * t.y + t.z * t.z), t.x
 
-    def _rotate_360(self):
+    def _rotate_360(self, yaw):
+        """Once around, from and back to `yaw` (facing the tag)."""
         # Four 90-degree heading goals on the spot: controller_node publishes /cmd_vel all the
         # time, so publishing it from here would fight it.
         pose = self._current_pose()
         if pose is None:
             return False
         self.get_logger().info('Performing 360-degree inspection rotation')
-        return all(self._send_goal(pose['x'], pose['y'], wrap_angle(pose['yaw'] + k * math.pi / 2))
+        return all(self._send_goal(pose['x'], pose['y'], wrap_angle(yaw + k * math.pi / 2))
                    for k in (1, 2, 3, 4))
 
     def _set_start_pose(self):
@@ -417,7 +420,7 @@ class CompetitionMission(Node):
                 self.get_logger().info(
                     f'At tag {tag_id}: in view, {d:.2f} m from the camera (rule: 0.50), '
                     f'{abs(side) * 100:.0f} cm {"right" if side > 0 else "left"} of the image centre')
-            if not self._rotate_360():
+            if not self._rotate_360(yaw):
                 self.get_logger().error(f'Inspection rotation failed at tag {tag_id}')
                 all_reached = False
             self._pause(0.5)   # a short stop after the turn too
