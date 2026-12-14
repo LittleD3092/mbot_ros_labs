@@ -31,9 +31,10 @@ from mbot_competition.tag_mapper import quat_to_matrix
 ODOM, BASE, TAG_PREFIX = 'odom', 'base_footprint', 'tagCustom48h12:'
 SPEED, TURN = 0.08, 0.6          # m/s, rad/s
 MAX_STEER = math.radians(20)     # off the line at most: the tag stays in the camera's view (+-29 deg)
-# At the gate. The prongs have 2 mm beside them in the pallet's slots. In the physics sim, 4 mm and 1.5 deg
-# off pushed the crate away in 4 of 18 tries (2 mm and 1 deg: 0 of 18).
-LATERAL_OK, HEADING_OK = 0.002, math.radians(1.0)
+# At the gate. The prongs have 2 mm beside them in the pallet's slots, and what has to fit first is their tips:
+# 1 deg moves those 3 mm, which can add to the sideways error or cancel it.
+TIPS = 0.16                      # m, robot's centre to the prongs' tips (Rack v7_3; 0.185 with v5)
+TIP_OK, LATERAL_OK, HEADING_OK = 0.0015, 0.003, math.radians(1.0)
 BACK_TO = 0.40                   # m from the face: room to line up again (less where a wall is behind)
 ALPHA = 0.2                      # weight of a new sighting in the average
 JUMP = 0.10                      # m: a sighting this far off is another crate with the same ID
@@ -158,12 +159,14 @@ class CrateDock:
                         continue
                     back = False
                 if not passed and dist <= gate:
-                    if abs(lateral) <= LATERAL_OK and abs(heading) > HEADING_OK:
+                    tip = lateral + TIPS * math.sin(heading)
+                    ok = abs(tip) <= TIP_OK and abs(lateral) <= LATERAL_OK and abs(heading) <= HEADING_OK
+                    if not ok and abs(lateral) <= TIP_OK:
                         self.send(0.0, math.copysign(max(0.15, min(TURN, 3.0 * abs(heading))), -heading))
                         continue          # on the line, only turned: the fork is still clear of the crate
-                    if abs(lateral) > LATERAL_OK or abs(heading) > HEADING_OK:
+                    if not ok:
                         tries -= 1
-                        log.info(f'Not lined up: {lateral * 100:.1f} cm, {math.degrees(heading):.1f} deg. '
+                        log.info(f'Not lined up: {lateral * 1000:.1f} mm, {math.degrees(heading):.1f} deg, tips {tip * 1000:.1f} mm. '
                                  f'{"Backing up" if tries else "Giving up"}')
                         if not tries:
                             return False
@@ -171,8 +174,8 @@ class CrateDock:
                         continue
                     passed = True
                 if dist <= stop:
-                    log.info(f'At the crate: {dist * 100:.1f} cm from the face, {lateral * 100:.1f} cm and '
-                             f'{math.degrees(heading):.1f} deg off the line')
+                    log.info(f'At the crate: {dist * 100:.1f} cm from the face, {lateral * 1000:.1f} mm and '
+                             f'{math.degrees(heading):.1f} deg off the line, tips {(lateral + TIPS * math.sin(heading)) * 1000:.1f} mm')
                     return True
                 self.send(*steer(lateral, heading))
             log.error('Timeout lining up with the crate')

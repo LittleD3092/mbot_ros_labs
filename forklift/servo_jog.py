@@ -28,7 +28,7 @@ from mbot_servo_library import initialize_GPIO, close_GPIO, GPIOPacketHandler
 from mbot_servo_library.xseries_wrapper import *  # Servo, PortHandler, BAUDRATE
 
 SPEED = 50  # slow while testing (XL330: 1-500)
-COUNTS_PER_MM = 48.3   # 4096 / (pi x 27 mm), pinion v7. Negative if the fork goes up with smaller numbers
+COUNTS_PER_MM = 41.3   # 4096 / (18 gear teeth x 5.51 mm, rack v7_3). Negative if the fork goes up with smaller numbers
 LIFT, TRAVEL = 127, 128   # mm above the bottom
 
 

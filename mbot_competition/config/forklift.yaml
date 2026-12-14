@@ -6,9 +6,10 @@
 mbot_forklift_controller:
   ros__parameters:
     enable_hardware: false
-    counts_per_mm: 48.3        # 4096 / (pi x 27 mm), pinion v7
+    counts_per_mm: 41.3        # 4096 / (18 gear teeth x 5.51 mm, the spacing of rack v7_3)
     travel_mm: 128.0           # fork tops out at 138 mm from the ground, its upper side is at ~10 mm when down
-    speed: 120                 # ~40 mm/s with pinion v7, as in the simulator. 0 is full speed
+    speed: 105                 # ~40 mm/s with pinion v7, as in the simulator. 0 is full speed
+    position_tolerance: 60     # counts, ~1.5 mm: a crate holds the fork a little low
     lower_mm: 0.0
     lift_mm: 95.0              # carrying, place: touch. The camera sees a tag under the crate
     raise_mm: 127.0            # carrying, place: stack. Crate ~4 mm above another one
