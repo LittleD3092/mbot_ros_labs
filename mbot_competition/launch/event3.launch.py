@@ -1,13 +1,16 @@
+import os
+
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
+    GroupAction,
     IncludeLaunchDescription,
     TimerAction,
 )
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
-from launch_ros.actions import Node
+from launch_ros.actions import Node, SetRemap
 from launch_ros.substitutions import FindPackageShare
 
 
@@ -36,7 +39,27 @@ def generate_launch_description():
         ),
         launch_arguments={
             'map_name': map_name,
+            'global_init': 'true',
+            'map_topic': '/map_nav',       # walls + crates (warehouse.py): the lidar can't see crates
+            'use_wall_map': 'true',
+            'stop_at_corners': 'true',
         }.items(),
+    )
+    # localization_node: without the beams that hit the fork or a carried crate (scan_filter).
+    # controller_node: mission_runner passes its commands on, except while lining up with a crate.
+    navigation = GroupAction([
+        SetRemap('/scan', '/scan_filtered'),
+        SetRemap('/cmd_vel', '/cmd_vel_nav'),
+        navigation,
+    ])
+    scan_filter = Node(package='mbot_competition', executable='scan_filter', name='scan_filter', output='screen')
+
+    forklift = Node(
+        package='mbot_competition',
+        executable='forklift_controller',
+        name='mbot_forklift_controller',
+        output='screen',
+        parameters=[PathJoinSubstitution([FindPackageShare('mbot_competition'), 'config', 'forklift.yaml'])],
     )
 
     vision = IncludeLaunchDescription(
@@ -54,10 +77,13 @@ def generate_launch_description():
         executable='mission_runner',
         name='mbot_competition_mission',
         output='screen',
-        parameters=[
-            config,
-            {'mode': 'event3_warehouse'},
-        ],
+        # config is a path: mission_runner reads it itself (as a ROS params file it crashed)
+        parameters=[{
+            'config': config,
+            'mode': 'event3_warehouse',
+            'place': LaunchConfiguration('place'),
+            'tag_positions_file': LaunchConfiguration('crates_file'),
+        }],
     )
 
     foxglove = Node(
@@ -79,8 +105,19 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'map_name',
-            default_value='warehouse_map',
-            description='Map name in mbot_nav/maps, without .yaml',
+            # The file event3_explore.launch.py saved (a path: no colcon build needed in between)
+            default_value=os.path.expanduser('~/mbot_ros_labs/mbot_nav/maps/event3_warehouse_map'),
+            description='Map without .yaml: a path, or a name in mbot_nav/maps',
+        ),
+        DeclareLaunchArgument(
+            'crates_file',
+            default_value=[map_name, '_tags.yaml'],
+            description='tag survey of the mapping run: where the crates are',
+        ),
+        DeclareLaunchArgument(
+            'place',
+            default_value='',
+            description='stack (100 points a pair) | touch (50); empty: event3.place in the config',
         ),
         DeclareLaunchArgument(
             'start_foxglove',
@@ -88,11 +125,13 @@ def generate_launch_description():
         ),
 
         hardware,
+        scan_filter,
         navigation,
         vision,
+        forklift,
 
         TimerAction(
-            period=20.0,
+            period=8.0,
             actions=[mission],
         ),
 

@@ -38,6 +38,8 @@ setup(
             'mission_runner = mbot_competition.mission_runner:main',
             'tag_mapper = mbot_competition.tag_mapper:main',
             'wall_checker = mbot_competition.wall_checker:main',
+            'scan_filter = mbot_competition.scan_filter:main',
+            'crate_dock = mbot_competition.crate_dock:main',
             'forklift_controller = mbot_competition.forklift_controller:main',
         ],
     },

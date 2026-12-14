@@ -19,6 +19,8 @@ from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformListener, TransformException
 from apriltag_msgs.msg import AprilTagDetectionArray
 
+from mbot_competition.warehouse import Warehouse
+
 
 TAG_FRAME_PREFIX = 'tagCustom48h12:'   # apriltag_ros: camera -> tagCustom48h12:<id> (as in tag_mapper)
 
@@ -543,47 +545,9 @@ class CompetitionMission(Node):
         return True
 
     def _warehouse(self):
-        pairs = self.cfg.get('event3', {}).get('crate_pairs', [])
-        if not pairs:
-            self.get_logger().error(
-                'event3.crate_pairs is empty. Add surveyed source/target approach poses.')
-            return False
-        if not self._capture_start():
-            return False
-        event3 = self.cfg.get('event3', {})
-        fork = event3.get('forklift', {})
-        lift_service = fork.get('service_name', '/forklift/lift')
-        lower_service = fork.get('lower_service_name', '/forklift/lower')
-        for pair in pairs:
-            label = str(pair.get('pair_id', 'unnamed'))
-            source_tag = int(pair.get('source_tag_id', 0))
-            target_tag = int(pair.get('target_tag_id', 0))
-            if source_tag <= 0 or target_tag <= 0 or source_tag % 2 == 0 or target_tag % 2 == 0:
-                self.get_logger().error(
-                    f'Crate pair {label}: source_tag_id and target_tag_id must be '
-                    'odd forklift-accessible tag IDs.')
-                return False
-            source = pair.get('source_approach')
-            target = pair.get('target_approach')
-            if not source or not target:
-                self.get_logger().error(
-                    f'Crate pair {label}: source_approach and target_approach '
-                    'must each define x, y, yaw in map coordinates.')
-                return False
-            self.get_logger().info(f'Warehouse: moving matching crate pair {label}')
-            if not self._send_goal(source['x'], source['y'], source['yaw']):
-                return False
-            if not self._call_trigger(lift_service):
-                return False
-            if not self._send_goal(target['x'], target['y'], target['yaw']):
-                self.get_logger().error(
-                    f'Navigation to target for pair {label} failed; crate may still be lifted. '
-                    'Use the lower service only after checking the robot is safe.')
-                return False
-            if not self._call_trigger(lower_service):
-                return False
-        self.get_logger().info('Configured warehouse crate-pair sequence completed')
-        return True
+        place = self.declare_parameter('place', '').value or self.cfg.get('event3', {}).get('place', 'touch')
+        self.goal_tolerance, self.yaw_tolerance = 0.04, 0.08   # close enough to see the tag and line up
+        return Warehouse(self, os.path.expanduser(self.get_parameter('tag_positions_file').value), place).run()
 
     def run(self):
         if self.mode in ('event1_accuracy', 'event1_speed'):

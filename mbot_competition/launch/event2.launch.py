@@ -20,6 +20,7 @@ from launch.substitutions import (
     PythonExpression,
 )
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 
@@ -146,8 +147,9 @@ def generate_launch_description():
         name='tag_mapper',
         output='screen',
         parameters=[{
-            'output_file': PythonExpression(["'", EVENT2_TAGS, "' if '", mode, "' == 'event2_explore' else ''"]),
+            'output_file': PythonExpression(["'", map_name, "_tags.yaml' if '", mode, "' == 'event2_explore' else ''"]),
             'initial_file': PythonExpression(["'' if '", mode, "' == 'event2_explore' else '", EVENT2_TAGS, "'"]),
+            'grow': ParameterValue(LaunchConfiguration('grow'), value_type=float),
         }],
     )
 
@@ -170,12 +172,14 @@ def generate_launch_description():
     # Level 1: which walls the camera has looked at; exploration_node visits viewpoints for the
     # rest before going home, so tag boxes beside the path are not missed
     wall_checker = Node(package='mbot_competition', executable='wall_checker', name='wall_checker',
-                        output='screen', condition=is_explore)
+                        output='screen', condition=is_explore,
+                        parameters=[{'required_pairs': ParameterValue(LaunchConfiguration('required_pairs'),
+                                                                      value_type=int)}])
 
     # Level 1: save the map once exploration_node reports it is back home. It has no completion
     # topic, so watch its log for the line it repeats from then on, and save only the first time.
     map_saver = ExecuteProcess(
-        cmd=['ros2', 'run', 'nav2_map_server', 'map_saver_cli', '-f', EVENT2_MAP,
+        cmd=['ros2', 'run', 'nav2_map_server', 'map_saver_cli', '-f', map_name,
              '--free', '0.196'],  # default 0.25 loads unknown space (205) as free
         output='screen',
     )
@@ -185,7 +189,7 @@ def generate_launch_description():
         if map_saved or b'Exploration complete' not in event.text:
             return None
         map_saved.append(True)
-        return [LogInfo(msg=f'Exploration complete: saving the map to {EVENT2_MAP}'), map_saver]
+        return [LogInfo(msg=['Exploration complete: saving the map to ', map_name]), map_saver]
 
     save_map_when_explored = RegisterEventHandler(
         OnProcessIO(on_stdout=save_map_once, on_stderr=save_map_once),
@@ -220,6 +224,13 @@ def generate_launch_description():
             # levels; a bare name is looked up in the installed mbot_nav/maps
             default_value=EVENT2_MAP,
             description='Map without .yaml: a path, or a name in mbot_nav/maps (default: Level 1\'s map)',
+        ),
+        DeclareLaunchArgument('grow', default_value='0.0',
+                              description='extra room (m) the planner keeps, e.g. 0.04 with the fork on'),
+        DeclareLaunchArgument(
+            'required_pairs',
+            default_value='4',
+            description='Level 1 stops looking for boxes after this many tag ID pairs',
         ),
         DeclareLaunchArgument(
             'tag_positions_file',

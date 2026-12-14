@@ -32,6 +32,8 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
+from mbot_competition.wall_checker import dilate
+
 BOX_SIZE = 0.10         # m
 SAME_BOX = 0.10         # m: detections whose box centres are closer than this are one box
 # m: a tag joins the box holding it or its pair partner (1/2, 3/4, ...: the faces of one box;
@@ -101,6 +103,8 @@ class TagMapper(Node):
         # not 10, 20, ...: the small tags nested inside 1, 2, ... (tags_custom48h12.yaml)
         self.min_obs = int(p('min_observations', 3).value)
         self.frame_prefix = p('tag_frame_prefix', 'tagCustom48h12:').value
+        # m added around everything on /map_nav, for a fork that sticks out of the robot's 0.10 m circle
+        self.grow = p('grow', 0.0).value
         initial_file = os.path.expanduser(p('initial_file', '').value)
         self.boxes = []
         self.changed = False
@@ -208,6 +212,8 @@ class TagMapper(Node):
             c, s = math.cos(b.yaw), math.sin(b.yaw)
             inside = (np.abs(c * dx + s * dy) <= h) & (np.abs(-s * dx + c * dy) <= h)
             grid[gy[inside], gx[inside]] = 100
+        if self.grow > 0:
+            grid[dilate(grid >= 50, int(round(self.grow / res)))] = 100
         out.data = grid.ravel().tolist()
         self.map_pub.publish(out)
 

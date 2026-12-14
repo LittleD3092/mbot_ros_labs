@@ -16,6 +16,8 @@ make sim-explore SIM_FORK=true   # with the forklift: it can hit walls (BUMP war
 make sim-e2l1                    # Event 2 Level 1: same as sim-explore (same nodes as event2.launch.py)
 make sim-e2l2                    # Event 2 Level 2: Level 1 (saved to sim_runs/event2), then the patrol
 make sim-e2l3                    # Event 2 Level 3: Level 1, then recovery from a random spot (START="x y theta")
+make sim-e3                      # Event 3 with physics: the whole mission, crates pushed together (50 points a pair)
+make sim-e3 PLACE=stack          # ... stacked instead (100); CRATE=0..3 only picks up that green one
 make shell                       # another terminal in the same container
 ```
 
@@ -105,6 +107,19 @@ the whole tag in the image, and not behind a wall or another box. Noise: 3 mm, 1
 The boxes (11.8 cm with the pallet) are below the lidar, so they're not in `/scan`, but
 they stop the robot's body: `BUMP: robot (body) hit box 1/2`. Self-check:
 `python3 sim/test_fake_camera.py`. Numbers and the boxes file format: `sim/fake_camera.py`.
+
+## Physics (Event 3)
+
+`make sim-e3` uses `physics_mbot.py`: the same fake robot, but MuJoCo moves the robot, fork and
+crates, so a crate can be pushed, twisted, lifted, dropped or stacked. A window shows the arena
+(`warehouse.py`, read off the competition page's picture). The log says what happened: `PICKED UP`,
+`DROPPED`, `FELL OVER`, `STACKED on its match (100 points)`, and `SCORE` with the total so far.
+
+**The crate's weight and the fork's force and speed are guesses**: measure
+them and fix the constants at the top of `physics_mbot.py`. It doesn't model the robot tipping,
+the rack and pinion's teeth, or the servo overheating. Checks: `test_crate_dock.py` (lining up),
+`test_crate_pick.py` (picking up, with physics), `test_warehouse.py` (green or red),
+`test_room_behind.py` (backing up towards a wall).
 
 ## Lidar sweep
 

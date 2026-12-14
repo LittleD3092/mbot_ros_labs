@@ -1,0 +1,15 @@
+# forklift_controller (Event 3). Heights in mm above the bottom. The bottom is wherever the fork is
+# when the node starts, so nothing to recalibrate after taking the rack off, but:
+# THE FORK MUST BE ALL THE WAY DOWN when you launch.
+# Once, with nothing on the fork: set enable_hardware, call /forklift/lift and measure how far it
+# went up. Not 95 mm? counts_per_mm = old value x 95 / measured. It went down? Make it negative.
+mbot_forklift_controller:
+  ros__parameters:
+    enable_hardware: false
+    counts_per_mm: 48.3        # 4096 / (pi x 27 mm), pinion v7
+    travel_mm: 128.0           # fork tops out at 138 mm from the ground, its upper side is at ~10 mm when down
+    speed: 120                 # ~40 mm/s with pinion v7, as in the simulator. 0 is full speed
+    lower_mm: 0.0
+    lift_mm: 95.0              # carrying, place: touch. The camera sees a tag under the crate
+    raise_mm: 127.0            # carrying, place: stack. Crate ~4 mm above another one
+    release_mm: 119.5          # set down on a crate: the fork loose in its slots

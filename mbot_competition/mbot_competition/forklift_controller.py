@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Guarded Dynamixel forklift service adapter.
 
-No movement is possible until enable_hardware=true AND calibrated positions are set.
+No movement is possible until enable_hardware=true AND the heights are set.
 This adapter targets the MBot servo library's X-series wrapper. Verify the servo model,
 ID, UART, and safe travel limits on the actual mechanism before enabling it.
 """
@@ -11,14 +11,23 @@ from rclpy.node import Node
 from std_srvs.srv import Trigger
 
 
+# Services /forklift/<name>: on the floor, carrying, above a crate to stack on it, set down on a crate
+HEIGHTS = ('lower', 'lift', 'raise', 'release')
+
+
 class ForkliftController(Node):
     def __init__(self):
         super().__init__('mbot_forklift_controller')
         self.declare_parameter('enable_hardware', False)
         self.declare_parameter('port', '/dev/ttyAMA0')
         self.declare_parameter('servo_id', 1)
-        self.declare_parameter('lower_position', -1)
-        self.declare_parameter('lift_position', -1)
+        # Heights are mm above where the fork stood when this node started: all the way DOWN
+        self.declare_parameter('counts_per_mm', 0.0)     # negative if the fork goes up with smaller numbers
+        self.declare_parameter('travel_mm', 0.0)         # never higher than this
+        self.declare_parameter('speed', 120)             # 0.229 rpm each; 0 is full speed
+        for name in HEIGHTS:
+            self.declare_parameter(f'{name}_mm', -1.0)
+        self.bottom = None
         self.declare_parameter('position_tolerance', 25)
         self.declare_parameter('motion_timeout_sec', 8.0)
         self.servo = None
@@ -29,14 +38,12 @@ class ForkliftController(Node):
                 'Forklift hardware disabled. Set enable_hardware=true only after '
                 'mechanical calibration and a safe unloaded test.')
 
-        self.create_service(Trigger, '/forklift/lift', self.lift_cb)
-        self.create_service(Trigger, '/forklift/lower', self.lower_cb)
+        for name in HEIGHTS:
+            self.create_service(Trigger, f'/forklift/{name}', lambda _, response, name=name: self.on_call(name, response))
 
     def _initialize_servo(self):
-        lower = int(self.get_parameter('lower_position').value)
-        lift = int(self.get_parameter('lift_position').value)
-        if lower < 0 or lift < 0 or lower > 4095 or lift > 4095:
-            raise RuntimeError('Set calibrated lower_position and lift_position in [0,4095]')
+        if not self.get_parameter('counts_per_mm').value or self.get_parameter('travel_mm').value <= 0:
+            raise RuntimeError('Set counts_per_mm and travel_mm (config/forklift.yaml)')
         try:
             from dynamixel_sdk import PortHandler
             from mbot_servo_library import initialize_GPIO, close_GPIO, GPIOPacketHandler
@@ -53,16 +60,26 @@ class ForkliftController(Node):
             self.servo = Servo(int(self.get_parameter('servo_id').value),
                                port, GPIOPacketHandler())
             self.servo.disable_torque()
-            self.servo.set_control_mode('position')
+            self.servo.set_control_mode('extended_position')     # the full lift is more than a turn
+            # Without an answer, get_position returns 0: never take that for the bottom
+            reads = [self.servo.get_position() for _ in range(3)]
+            if 0 in reads or max(reads) - min(reads) > 10:
+                raise RuntimeError(f'No steady position from the forklift servo: {reads}. Check its power, wires and ID')
+            self.bottom = reads[-1]
+            self.servo.set_pos_ctl_speed(int(self.get_parameter('speed').value))
             self.servo.enable_torque()
-            self.get_logger().info('Forklift servo initialized')
-        except Exception:
-            self.get_logger().exception('Forklift initialization failed')
+            self.get_logger().warn(f'Forklift ready. Its position now ({self.bottom}) is taken as the BOTTOM: '
+                                   'if the fork is not all the way down, stop and lower it first')
+        except Exception as e:
+            self.get_logger().error(f'Forklift initialization failed: {e}')
             raise
 
-    def _move(self, target):
+    def _move(self, height):
         if self.servo is None:
             return False, 'Forklift hardware is disabled or not initialized'
+        if not 0 <= height <= self.get_parameter('travel_mm').value:
+            return False, f'{height} mm is not set or out of reach (config/forklift.yaml)'
+        target = self.bottom + round(height * self.get_parameter('counts_per_mm').value)
         tolerance = int(self.get_parameter('position_tolerance').value)
         timeout = float(self.get_parameter('motion_timeout_sec').value)
         self.servo.set_position(int(target))
@@ -70,18 +87,12 @@ class ForkliftController(Node):
         while time.monotonic() < deadline:
             current = self.servo.get_position()
             if current is not None and abs(int(target) - int(current)) <= tolerance:
-                return True, f'Reached calibrated position {target}'
+                return True, f'Fork at {height:.0f} mm'
             time.sleep(0.1)
-        return False, f'Timeout moving to position {target}; inspect mechanism'
+        return False, f'Timeout moving to {height:.0f} mm; inspect mechanism'
 
-    def lift_cb(self, request, response):
-        ok, msg = self._move(self.get_parameter('lift_position').value)
-        response.success, response.message = ok, msg
-        return response
-
-    def lower_cb(self, request, response):
-        ok, msg = self._move(self.get_parameter('lower_position').value)
-        response.success, response.message = ok, msg
+    def on_call(self, name, response):
+        response.success, response.message = self._move(self.get_parameter(f'{name}_mm').value)
         return response
 
     def destroy_node(self):

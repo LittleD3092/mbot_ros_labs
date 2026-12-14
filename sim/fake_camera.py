@@ -68,6 +68,8 @@ def matrix_to_quat(m):
 
 
 class Box:
+    z = 0.0   # bottom above the floor: physics_mbot.py raises and stacks them
+
     def __init__(self, x, y, yaw_deg, faces):
         self.x, self.y, self.yaw = float(x), float(y), math.radians(float(yaw_deg))
         # (tag id, side direction relative to yaw), one per side that has a tag
@@ -87,7 +89,10 @@ def load_boxes(path):
         return []
     with open(path) as f:
         data = yaml.safe_load(f) or {}
-    return [Box(b['x'], b['y'], b.get('yaw', 0.0), b['faces']) for b in data.get('boxes', [])]
+    boxes = [Box(b['x'], b['y'], b.get('yaw', 0.0), b['faces']) for b in data.get('boxes', [])]
+    for box, b in zip(boxes, data.get('boxes', [])):
+        box.movable = b.get('movable', True)     # Event 3: a green crate (physics_mbot.py colours it)
+    return boxes
 
 
 class SolidBoxes:
@@ -139,7 +144,7 @@ def visible_tags(boxes, world, cx, cy, cth, rng=None):
             c = np.array([box.x, box.y]) + BOX_SIZE / 2 * n    # tag centre
             v = c - np.array([cx, cy])
             d2 = float(np.linalg.norm(v))
-            z, x, y = float(v @ f), float(v @ r), CAM_HEIGHT - TAG_HEIGHT   # optical y points down
+            z, x, y = float(v @ f), float(v @ r), CAM_HEIGHT - TAG_HEIGHT - box.z   # optical y points down
             if z < 0.05 or math.sqrt(d2 * d2 + y * y) > MAX_RANGE:
                 continue
             if -(n @ v) / d2 < math.cos(MAX_VIEW_ANGLE):
@@ -154,9 +159,12 @@ def visible_tags(boxes, world, cx, cy, cth, rng=None):
             ang = math.atan2(v[1], v[0])
             if np.isfinite(world.cast(cx, cy, [ang], 0.0, max(d2 - 0.03, 0.0))[0]):
                 continue
-            ts = np.linspace(0.0, 1.0, max(2, int(d2 / 0.01)))[:-3]
-            px, py = cx + ts * v[0], cy + ts * v[1]
-            if any(np.any(b.contains(px, py)) for b in boxes if b is not box):
+            ts = np.linspace(0.0, d2, max(2, int(d2 / 0.01)))[:-3]
+            px, py = cx + ts * v[0] / d2, cy + ts * v[1] / d2
+            # (to the printed tag's bottom, middle and top: a raised crate can hide only its top)
+            if any(np.any(b.contains(px, py) & (h >= b.z) & (h <= b.z + 0.018 + BOX_SIZE))
+                   for b in boxes if b is not box for top in (-0.045, 0.0, 0.045)
+                   for h in [CAM_HEIGHT + (box.z + TAG_HEIGHT + top - CAM_HEIGHT) * ts / d2]):
                 continue
             if rng is not None:
                 x, y, z = (q + rng.normal(0.0, POS_NOISE) for q in (x, y, z))

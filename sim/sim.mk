@@ -12,7 +12,7 @@ SIM_DOCKER := docker run -it --rm --net=host \
   --user $$(id -u):$$(id -g) -e HOME=/tmp \
   -v $(CURDIR):/ws -w /ws
 
-.PHONY: sim-build sim sim-explore sim-e2l1 sim-e2l2 sim-e2l3 sim-initial-localization
+.PHONY: sim-build sim sim-explore sim-e2l1 sim-e2l2 sim-e2l3 sim-e3 sim-initial-localization
 
 sim-build: image
 	$(SIM_DOCKER) $(IMAGE) bash -c 'colcon build --packages-up-to mbot_nav mbot_slam mbot_competition'
@@ -57,6 +57,17 @@ sim-e2l2 sim-e2l3: sim-build
 	xhost +local: >/dev/null
 	$(SIM_DOCKER) -e FRESH=$(FRESH) -e START="$(START)" -e SEED=$(SEED) --name $(CONTAINER) $(IMAGE) \
 	  bash -c 'source install/setup.bash && sim/event2_sim.sh $(subst sim-e2l,,$@) $(ARENA)'
+
+# Event 3 with physics (MuJoCo), on the arena of the competition page's picture. The log says what
+# really happened to the crates (PICKED UP, DROPPED, ..., SCORE). Ctrl-C to stop.
+#   make sim-e3               the whole mission, pushing each crate against its match (50 points)
+#   make sim-e3 PLACE=stack   stacking them (100 points)
+#   make sim-e3 CRATE=2       only pick up one green crate, 0-3, from right in front of it
+CRATE ?=
+PLACE ?= touch
+sim-e3: sim-build
+	xhost +local: >/dev/null
+	$(SIM_DOCKER) --name $(CONTAINER) $(IMAGE) bash -c 'source install/setup.bash && ros2 launch sim/warehouse_sim.launch.py place:=$(PLACE) $(if $(CRATE),crate:=$(CRATE))'
 
 # Global (initial) localization on random mazes: each trial makes a new maze, starts the fake
 # MBot at a random pose and checks the pose localization_node finds with no '2D Pose Estimate'.

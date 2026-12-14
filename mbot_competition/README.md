@@ -384,6 +384,8 @@ Launch the warehouse mission:
 ros2 launch mbot_competition event3.launch.py
 ```
 
+Setting up, the exploration run it needs first, and stacking or touching: [EVENT3.md](EVENT3.md).
+
 This launch starts the hardware, map-based localization/navigation, camera, and AprilTag detector required by the warehouse mission.
 
 Before running:

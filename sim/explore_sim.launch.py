@@ -30,6 +30,7 @@ from launch.actions import DeclareLaunchArgument, ExecuteProcess, TimerAction, O
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 SIM_DIR = os.path.dirname(os.path.abspath(__file__))
 WS_DIR = os.path.dirname(SIM_DIR)
@@ -75,16 +76,19 @@ def generate_launch_description():
         actions=[Node(package='mbot_nav', executable='exploration_node',
                       name='exploration_node', output='screen', remappings=nav_map,
                       # with tags, as in event2.launch.py: home after 5 min
-                      parameters=[{'return_after_sec': PythonExpression(["300.0 if '", tags, "' else 0.0"])}])],
+                      parameters=[{'return_after_sec': PythonExpression([LaunchConfiguration('explore_time'), " if '", tags, "' else 0.0"])}])],
         condition=IfCondition(LaunchConfiguration('explore')),
     )
 
     tag_mapper = Node(package='mbot_competition', executable='tag_mapper', name='tag_mapper',
-                      output='screen', parameters=[{'output_file': LaunchConfiguration('tags_out')}],
+                      output='screen', parameters=[{'output_file': LaunchConfiguration('tags_out'),
+                                                   'grow': ParameterValue(LaunchConfiguration('grow'), value_type=float)}],
                       condition=has_tags)
 
     wall_checker = Node(package='mbot_competition', executable='wall_checker', name='wall_checker',
-                        output='screen', condition=has_tags)
+                        output='screen', condition=has_tags,
+                        parameters=[{'required_pairs': ParameterValue(LaunchConfiguration('required_pairs'),
+                                                                      value_type=int)}])
 
     rviz = Node(package='rviz2', executable='rviz2', name='rviz2', output='log',
                 arguments=['-d', rviz_cfg], condition=IfCondition(LaunchConfiguration('rviz')))
@@ -111,6 +115,10 @@ def generate_launch_description():
                               description='true = the robot also collides with the forklift'),
         DeclareLaunchArgument('tags_out', default_value='/tmp/sim_tags.yaml',
                               description='where tag_mapper saves the survey (Level 1)'),
+        DeclareLaunchArgument('grow', default_value='0.0', description='tag_mapper: extra room for the fork, m'),
+        DeclareLaunchArgument('required_pairs', default_value='4',
+                              description='wall_checker: done after this many tag ID pairs'),
+        DeclareLaunchArgument('explore_time', default_value='300.0', description='with tags: head home after this, s'),
         DeclareLaunchArgument('explore', default_value='true'),
         DeclareLaunchArgument('explore_delay', default_value='3.0'),
         DeclareLaunchArgument('rviz', default_value='true'),
