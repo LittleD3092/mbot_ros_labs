@@ -36,7 +36,9 @@ RANGE = 0.8                     # m: tag_mapper uses detections up to 0.9 m
 HALF_FOV = math.radians(25)     # camera is +-29.6 deg; the whole tag must be in the image ...
 IMAGE_EDGE, TAG_HALF = math.radians(29.6), 0.04   # ... also up close (m): a crate 0.21 m away, 20 deg off, was
                                 # ticked off in the real arena with its tag cut off by the image's edge
-VIEW_DISTANCE = (0.30, 0.60)    # m: viewpoint distance from the wall it is for
+TOO_CLOSE = 0.27                # m: nearer than this to a crate's middle, the camera (3 cm above the floor) has its
+                                # tag cut off at the top: 0.2 m away, the same crate was missed twice in the real arena
+VIEW_DISTANCE = (0.36, 0.60)    # m: viewpoint distance from the wall it is for; the camera is 6 cm ahead of it
 CLEARANCE = 0.15                # m: viewpoints this far from any wall (planner keeps 0.13)
 OCCUPIED = 50                   # same thresholds as mbot_nav's ObstacleDistanceGrid
 SEEN_SLACK = 2                  # cells: a wall cell counts as checked if one this close was seen
@@ -124,6 +126,8 @@ class WallChecker(Node):
         self.blocks = grid >= OCCUPIED
         if self.floor_first:
             self.add_boxes()
+        # A floor point stands for a crate's middle: a post must not hide half of its tag either
+        self.wide = dilate(self.blocks, int(round(TAG_HALF / msg.info.resolution)))
 
     def add_boxes(self):
         """A crate can stand right behind another one (sim layout 9): boxes block the view too, and
@@ -197,7 +201,7 @@ class WallChecker(Node):
     def unchecked(self):
         return (self.walls() & ~dilate(self.seen, SEEN_SLACK)) | (self.floor_mask & ~self.seen)
 
-    def clear_line(self, x0, y0, x1, y1):
+    def clear_line(self, x0, y0, x1, y1, blocks=None):
         """For each pair of points: no occupied cell on the line between them (the end cell,
         the wall being looked at, is left out). Arrays in, bool array out."""
         x0, y0, x1, y1 = np.broadcast_arrays(*(np.atleast_1d(np.asarray(v, float)) for v in (x0, y0, x1, y1)))
@@ -210,7 +214,7 @@ class WallChecker(Node):
         h, w = self.grid.shape
         inside = (r >= 0) & (r < h) & (c >= 0) & (c < w)
         occ = np.zeros(r.shape, dtype=bool)
-        occ[inside] = self.blocks[r[inside], c[inside]]
+        occ[inside] = (self.blocks if blocks is None else blocks)[r[inside], c[inside]]
         return ~occ.any(axis=1)
 
     def in_view(self, x, y, heading, wx, wy):
@@ -219,7 +223,7 @@ class WallChecker(Node):
         off = np.abs(np.arctan2(np.sin(np.arctan2(dy, dx) - heading), np.cos(np.arctan2(dy, dx) - heading)))
         d = np.hypot(dx, dy)
         tag = np.arctan2(TAG_HALF, np.maximum(d - 0.05, 0.001))      # half its width; on a box's face, 5 cm nearer
-        return (d <= RANGE) & (off <= np.minimum(HALF_FOV, IMAGE_EDGE - tag))
+        return (d >= TOO_CLOSE) & (d <= RANGE) & (off <= np.minimum(HALF_FOV, IMAGE_EDGE - tag))
 
     def look(self):
         with self.lock:
@@ -246,9 +250,12 @@ class WallChecker(Node):
         if not near.any():
             return
         ok = self.clear_line(t.x, t.y, wx[near], wy[near])
+        if self.floor_first:
+            floor = self.floor_mask[rows[near], cols[near]]
+            ok[floor] &= self.clear_line(t.x, t.y, wx[near][floor], wy[near][floor], self.wide)
         self.seen[rows[near][ok], cols[near][ok]] = True
 
-    def viewpoints(self, todo_mask, least=MIN_CELLS):
+    def viewpoints(self, todo_mask, least=MIN_CELLS, blocks=None):
         """Greedy: for a wall in todo_mask, the free spot that sees the most of them. Returns
         (x, y, heading, rows, cols of the walls it covers); none for under `least`."""
         rows, cols = np.nonzero(todo_mask)
@@ -270,7 +277,7 @@ class WallChecker(Node):
             d = np.hypot(fx - wx[i], fy - wy[i])
             ring = np.flatnonzero((d >= VIEW_DISTANCE[0]) & (d <= VIEW_DISTANCE[1]))
             if ring.size:
-                ring = ring[self.clear_line(fx[ring], fy[ring], wx[i], wy[i])]
+                ring = ring[self.clear_line(fx[ring], fy[ring], wx[i], wy[i], blocks)]
             if ring.size == 0:
                 todo[i] = False  # no free spot sees it (e.g. the outside of the arena wall)
                 continue
@@ -291,7 +298,7 @@ class WallChecker(Node):
                 cover = self.in_view(fx[j], fy[j], h, wx[idx], wy[idx])
                 if cover.any():  # count only what look() would mark: in view and in sight
                     k = np.flatnonzero(cover)
-                    cover[k] = self.clear_line(fx[j], fy[j], wx[idx][k], wy[idx][k])
+                    cover[k] = self.clear_line(fx[j], fy[j], wx[idx][k], wy[idx][k], blocks)
                 n = cover.sum()
                 if n > best_n or (n == best_n and k_ring < best_k):
                     best, best_n, best_k, best_cover = (fx[j], fy[j], h), n, k_ring, cover
@@ -302,7 +309,7 @@ class WallChecker(Node):
                 out.append((*best, rows[k], cols[k]))
         return out
 
-    def update_viewpoints(self, vps, todo, least=MIN_CELLS):
+    def update_viewpoints(self, vps, todo, least=MIN_CELLS, blocks=None):
         """Keep the viewpoints whose targets are still mostly in todo (stable positions, so
         exploration_node can tell when the one it is driving to is done), add new ones for
         those no viewpoint covers yet."""
@@ -314,7 +321,7 @@ class WallChecker(Node):
         free = todo.copy()
         for v in kept:
             free[v[3], v[4]] = False
-        return kept + self.viewpoints(free, least)
+        return kept + self.viewpoints(free, least, blocks)
 
     def publish_viewpoints(self):
         if self.grid is None:
@@ -327,7 +334,7 @@ class WallChecker(Node):
             self.vp_pub.publish(msg)
             return
         if self.floor_first:
-            self.floor_vps = self.update_viewpoints(self.floor_vps, self.floor_mask & ~self.seen, MIN_FLOOR)
+            self.floor_vps = self.update_viewpoints(self.floor_vps, self.floor_mask & ~self.seen, MIN_FLOOR, self.wide)
             self.vps = self.update_viewpoints(self.vps, self.walls() & ~dilate(self.seen, SEEN_SLACK))
         else:
             self.vps = self.update_viewpoints(self.vps, self.unchecked())

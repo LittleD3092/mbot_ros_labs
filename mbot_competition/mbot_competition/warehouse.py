@@ -1,8 +1,8 @@
 """Event 3: put each green crate on (or against) the red crate with the same IDs.
 
 Where the crates stand comes from the mapping run's tag survey (tag_mapper: position, direction
-and IDs of every box). The IDs are the same on both colours: left of competition.yaml's
-event3.red_from_x is green, right of it red. For each pair: drive to a spot in front of a fork
+and IDs of every box). The IDs are the same on both colours: left of the
+middle wall (middle_wall) is green, right of it red. For each pair: drive to a spot in front of a fork
 side (odd ID), line up by the tag and pick it up (crate_dock), carry it to the red crate, then
 
   place: stack   (carried high) line up with the red crate, set it down on top (100 points)
@@ -16,6 +16,7 @@ controller_node publishes /cmd_vel all the time. Launch it with /cmd_vel remappe
 """
 import math
 import os
+import re
 import sys
 import time
 
@@ -44,16 +45,43 @@ ANY_SIDE = (0.0, math.pi, math.pi / 2, -math.pi / 2)
 TOUCH_FROM = (0.50, 0.45, 0.40)   # m from the red face: closer, the crate on the fork hides its tag (stacking carries higher)
 
 
+def middle_wall(survey, near):
+    """(x0, lean): the wall between the green and the red area is at x0 + lean * y, in the map saved with this survey.
+    The longest straight one within 0.3 m of x = near; (near, 0) if none is 1 m long, or without a map."""
+    base = survey[:-len('_tags.yaml')] if survey.endswith('_tags.yaml') else os.path.join(os.path.dirname(survey), 'map')
+    try:
+        with open(base + '.yaml', encoding='utf-8') as f:
+            info = yaml.safe_load(f)
+        with open(base + '.pgm', 'rb') as f:
+            data = f.read()
+    except OSError:
+        return near, 0.0
+    w, h = map(int, re.match(rb'P5\s+(?:#[^\n]*\n\s*)*(\d+)\s+(\d+)\s+\d+\s', data).groups())
+    rows, cols = np.nonzero(np.frombuffer(data[-w * h:], np.uint8).reshape(h, w) < 90)     # dark: occupied
+    res = float(info['resolution'])
+    x, y = info['origin'][0] + (cols + 0.5) * res, info['origin'][1] + (h - rows - 0.5) * res
+    lines = []
+    for lean in np.arange(-0.16, 0.161, 0.02):
+        x0 = x - lean * y
+        for at in np.arange(near - 0.3, near + 0.301, 0.01):
+            lines.append((len(np.unique(rows[np.abs(x0 - at) < 0.02])) * res, at, lean))
+    lines = np.array(lines)
+    best = lines[lines[:, 0] >= lines[:, 0].max() - 0.021]       # a wall is a few cells thick: the middle of those lines
+    return (float(best[:, 1].mean()), float(best[:, 2].mean())) if best[0, 0] >= 1.0 else (near, 0.0)
+
+
 def read_survey(path, red_from_x):
-    """{'green': {odd ID: (x, y, direction its odd side faces)}, 'red': ...} and a list of problems."""
+    """red_from_x: about where the middle wall is (middle_wall finds it in the map).
+    {'green': {odd ID: (x, y, direction its odd side faces)}, 'red': ...} and a list of problems."""
     with open(path, encoding='utf-8') as f:
         tags = (yaml.safe_load(f) or {}).get('tags', [])
     crates, problems = {'green': {}, 'red': {}}, []
+    wall, lean = middle_wall(path, red_from_x)
     for t in sorted(tags, key=lambda t: int(t['id']) % 2):     # odd IDs last: they overwrite the even guess
         x, y, tag = float(t['x']), float(t['y']), int(t['id'])
         odd = tag if tag % 2 else tag - 1
         out = float(t['yaw']) + math.pi + (0.0 if tag % 2 else math.pi / 2)   # yaw: looking at the tag
-        color = 'red' if x > red_from_x else 'green'
+        color = 'red' if x > wall + lean * y else 'green'
         old = crates[color].get(odd)
         if old and math.hypot(old[0] - x, old[1] - y) > 0.05:
             problems.append(f'two {color} crates with ID {odd}')
@@ -86,6 +114,20 @@ def near_way(x0, y0, x1, y1, crates):
         if math.hypot(c[0] - x0 - t * dx, c[1] - y0 - t * dy) < RUN_ROOM:
             return True
     return False
+
+
+def reachable(blocked, start):
+    """Cells the robot's centre can get to from cell `start` (row, col), or from a free one within 0.16 m of it."""
+    out, r0, c0 = np.zeros_like(blocked), *start
+    near = [(math.hypot(r - r0, c - c0), r, c) for r in range(max(r0 - 8, 0), min(r0 + 9, blocked.shape[0]))
+            for c in range(max(c0 - 8, 0), min(c0 + 9, blocked.shape[1])) if not blocked[r, c]]
+    todo = [min(near)[1:]] if near else []
+    while todo:
+        r, c = todo.pop()
+        if 0 <= r < blocked.shape[0] and 0 <= c < blocked.shape[1] and not blocked[r, c] and not out[r, c]:
+            out[r, c] = True
+            todo += [(r + 1, c), (r - 1, c), (r, c + 1), (r, c - 1)]
+    return out
 
 
 def tight(x, y, out, end, wx, wy):
@@ -126,9 +168,10 @@ class Warehouse:
             raise RuntimeError(f"event3 place must be 'stack' or 'touch', not '{place}'")
         self.place = place
         self.up = '/forklift/raise' if place == 'stack' else '/forklift/lift'   # height to carry at
-        self.crates, self.problems = read_survey(survey_file, float(cfg.get('red_from_x', 0.55)))
+        self.crates, self.problems = read_survey(survey_file, float(cfg.get('red_from_x', 0.85)))
         self.obstacles = {(c, i): p for c in self.crates for i, p in self.crates[c].items()}
         self.walls, self.grid, self.driving, self.carrying = None, None, False, False
+        self.off_stacks = CARRY_EXTRA      # m: what a carried crate keeps to the finished stacks, less if there's no way
         self.fork = CrateDock(mission, mission.tf_buffer, mission.cmd_pub, 0).fork
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.map_pub = mission.create_publisher(OccupancyGrid, '/map_nav', latched)
@@ -165,7 +208,8 @@ class Warehouse:
         # Stacking carries the crate, and the fork, above the crates on the floor: only walls and stacks are in its way
         extra = CARRY_EXTRA if self.carrying else FORK_EXTRA
         over = 0.0 if self.carrying and self.place == 'stack' else extra
-        full = dilate(walls | stacks, int(round(extra / info.resolution))) | dilate(full, int(round(over / info.resolution)))
+        full = (dilate(walls, int(round(extra / info.resolution))) | dilate(full, int(round(over / info.resolution)))
+                | dilate(stacks, int(round((self.off_stacks if self.carrying else over) / info.resolution))))
         out = OccupancyGrid(header=self.walls.header, info=info)
         out.data = np.where(full, 100, cells).astype(np.int8).ravel().tolist()
         return out
@@ -197,6 +241,18 @@ class Warehouse:
         wx, wy = self.wall_cells()
         bad = {side: tight(x, y, yaw + side, HALF + stop, wx, wy) for side in sides}
         return sorted(out, key=lambda s: bad[s[4]])
+
+    def within_reach(self, spots):
+        """The spots there is a way to, with the planner's fallback clearance."""
+        m, p = self.m.map_msg, self.m._current_pose()
+        if not p:
+            return []
+        info = m.info
+        cell = lambda x, y: (int((y - info.origin.position.y) / info.resolution), int((x - info.origin.position.x) / info.resolution))
+        grid = np.array(m.data, dtype=np.int8).reshape(info.height, info.width)
+        ok = reachable(dilate((grid >= 50) | (grid < 0), int(round(ROOM[1] / info.resolution))), cell(p['x'], p['y']))
+        return [s for s in spots if any(ok[r, c] for r0, c0 in [cell(s[0], s[1])]
+                                        for r in range(r0 - 1, r0 + 2) for c in range(c0 - 1, c0 + 2))]
 
     def wall_between(self, x, y, cx, cy):
         info, n = self.walls.info, int(math.hypot(cx - x, cy - y) / 0.01)
@@ -298,7 +354,13 @@ class Warehouse:
         red = self.crates['red'][odd]
         stack = self.place == 'stack'
         if stack:         # from any side: the prongs stay in the green one's slots, above the red one
-            spots = self.spots(red, ANY_SIDE, (0.40, 0.35, 0.30))
+            for self.off_stacks in (CARRY_EXTRA, CARRY_EXTRA / 2, 0.0):     # a stack can narrow the only way (layout 7)
+                self.publish_map()
+                spots = self.spots(red, ANY_SIDE, (0.40, 0.35, 0.30))
+                there = self.within_reach(spots)
+                if there:
+                    spots = there
+                    break
         else:
             spots = self.spots(red, ANY_SIDE, TOUCH_FROM, TOUCH_STOP)
             good = {side: self.keeps_room(odd, side, others) for side in {s[4] for s in spots}}

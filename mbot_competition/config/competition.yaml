@@ -47,12 +47,12 @@ event2:
   level3_recovery_tag_ids: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
 # Event 3 (warehouse.py). Where the crates are and their IDs come from the mapping run. Green and red
-# ones have the same IDs, so they are told apart by side: red is beyond red_from_x (m, map frame: from
-# START, facing the right of the competition page's picture). 0.55 is the middle of the corridor
-# between the green rooms and the wall of the red area (0.85).
+# ones have the same IDs, so they are told apart by the wall between the corridor and the red area: the
+# longest straight one in the saved map within 0.3 m of red_from_x (m, map frame: from START, facing the
+# right of the competition page's picture). Without such a wall, red_from_x itself is the line.
 event3:
   place: stack                     # 100 points a pair, carried at 139 mm. touch: 50, at 95 mm, where the crate hides tags
-  red_from_x: 0.55
+  red_from_x: 0.85
   # The mapping run looks from here first (x y deg): in the corridor, into each of the three cells on the
   # left, farthest crate 0.9 m away. Then it explores for what's missing.
   look_first: 0.55 0.63 180, 0.55 1.24 180, 0.55 1.85 180

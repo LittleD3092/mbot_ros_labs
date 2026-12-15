@@ -8,8 +8,8 @@ Two runs: explore before the timer starts, then the scored mission.
   described there. After that nothing needs calibrating when the rack has been off, but **the fork
   must be all the way down at every launch**: that position is taken as the bottom.
 - **Which crates are green** (`event3.red_from_x` in `config/competition.yaml`): both colours carry the
-  same IDs, so the side decides: left of that line is green, right of it red. The line is in the map
-  frame, so **start the mapping run at START, facing the right of the competition page's picture**.
+  same IDs, so the side decides: left of the middle wall is green (the corridor too), right of it red.
+  The wall is found in the saved map, near that line. The line is in the map frame, so **start the mapping run at START, facing the right of the competition page's picture**.
   Nothing else about the layout has to be filled in.
 - **Pallet**: slots 32 x 12 mm, so a prong (28 mm) has 2 mm on each side. The line-up limits are at
   the top of `crate_dock.py`.

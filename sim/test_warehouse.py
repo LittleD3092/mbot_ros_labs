@@ -6,9 +6,10 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import warehouse as arena
+import numpy as np
 from mbot_competition.warehouse import read_survey
 
-X = 0.55     # event3.red_from_x
+X = 0.85     # event3.red_from_x
 with tempfile.TemporaryDirectory() as d:
     for seed in range(40):
         if seed >= 20:
@@ -28,10 +29,24 @@ with tempfile.TemporaryDirectory() as d:
     # Two crates with the same IDs on one side of the line: reported
     open(d + '/tags.yaml', 'w').write('tags:\n- {id: 1, x: 0.1, y: 1.0, yaw: 0.0}\n- {id: 1, x: 0.1, y: 2.0, yaw: 0.0}\n')
     assert 'two green' in read_survey(d + '/tags.yaml', X)[1][0]
+    # The middle wall decides, also a leaning one; a green crate may stand in the corridor, beside it
+    from mbot_competition.warehouse import middle_wall
+    img = np.full((150, 150), 254, np.uint8)
+    for r in range(20, 130):
+        c = int((0.95 - 0.06 * (149.5 - r) * 0.02 + 0.5) / 0.02)
+        img[r, c - 1:c + 2] = 0
+    img[:, 50] = 0                                              # a longer wall, too far off
+    open(d + '/a.pgm', 'wb').write(b'P5\n# CREATOR: map_saver\n150 150\n255\n' + img.tobytes())
+    open(d + '/a.yaml', 'w').write('image: a.pgm\nresolution: 0.02\norigin: [-0.5, 0.0, 0]\n')
+    wall, lean = middle_wall(d + '/a_tags.yaml', X)
+    assert abs(wall - 0.95) < 0.03 and abs(wall + 2 * lean - 0.83) < 0.02, (wall, lean)
+    assert middle_wall(d + '/nothing_tags.yaml', X) == (X, 0.0)
+    open(d + '/a_tags.yaml', 'w').write('tags:\n- {id: 7, x: 0.76, y: 2.0, yaw: 0.0}\n- {id: 7, x: 0.90, y: 2.0, yaw: 0.0}\n')
+    crates, problems = read_survey(d + '/a_tags.yaml', X)
+    assert crates['green'][7][0] == 0.76 and crates['red'][7][0] == 0.90 and not problems, (crates, problems)
 print('warehouse survey self-check OK')
 
 # After a pick-up: straight back until a turn with the crate clears the walls (layout 5 jammed on this post)
-import numpy as np
 from mbot_competition.warehouse import TURN_ROOM, turning_spot
 post = np.meshgrid(np.arange(0.175, 0.305, 0.02), np.arange(0.871, 1.001, 0.02))
 wx, wy = post[0].ravel(), post[1].ravel()
@@ -62,6 +77,16 @@ px, py = (g.ravel() for g in np.meshgrid(np.arange(1.33, 1.43, 0.02), np.arange(
 assert tight(1.497, 1.622, math.radians(172), 0.14, px, py)
 assert not tight(1.497, 1.622, math.radians(82), 0.14, px, py)
 print('run-up room self-check OK')
+
+# A way through a gap, and none once it's closed
+from mbot_competition.warehouse import reachable
+b = np.zeros((40, 40), bool)
+b[:, 20] = True
+b[10:13, 20] = False
+assert reachable(b, (30, 5))[30, 35] and reachable(b, (30, 20))[30, 35]       # also from inside a wall's margin
+b[:, 20] = True
+assert not reachable(b, (30, 5))[30, 35] and reachable(b, (30, 5))[5, 5]
+print('reach self-check OK')
 
 # The sim's random start: in the red area, off the boxes, and not always the same
 for layout in range(8):

@@ -64,7 +64,7 @@ def main():
 
     # Real arena: a crate 0.21 m away, 20 deg off the middle, has its tag cut off; 0.5 m away it doesn't
     view = lambda d, off: bool(node.in_view(0.0, 0.0, 0.0, d * math.cos(math.radians(off)), d * math.sin(math.radians(off))))
-    assert not view(0.21, 20) and view(0.21, 10) and view(0.5, 20) and not view(0.5, 26) and not view(0.04, 0)
+    assert not view(0.21, 0) and view(0.28, 10) and not view(0.28, 22) and view(0.5, 20) and not view(0.5, 26)
 
     node.publish_viewpoints()
     vps = [v[:3] for v in node.vps]
