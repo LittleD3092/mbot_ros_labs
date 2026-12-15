@@ -211,6 +211,9 @@ Event 2 supports three modes.
 
 ```bash
 ros2 launch mbot_competition event2.launch.py
+
+# Boxes with two IDs each (1/2, 3/4, ...) instead of papers on the walls:
+ros2 launch mbot_competition event2.launch.py tags_on_walls:=false
 ```
 
 This mode starts the competition exploration stack, including:
@@ -291,6 +294,9 @@ Every run is recorded to `~/mbot_ros_labs/mbot_rosbags/<mode>_<date>_<time>`, as
 ```bash
 ros2 launch mbot_competition event2.launch.py \
   mode:=event2_patrol
+
+# Boxes with two IDs each (1/2, 3/4, ...) instead of papers on the walls:
+ros2 launch mbot_competition event2.launch.py mode:=event2_patrol tags_on_walls:=false
 ```
 
 It loads the map Level 1 just saved. Add `map_name:=<full path, without .yaml>` only for another
@@ -310,6 +316,9 @@ about 250 s and ended 2 cm from the start.
 ```bash
 ros2 launch mbot_competition event2.launch.py \
   mode:=event2_recovery
+
+# Boxes with two IDs each (1/2, 3/4, ...) instead of papers on the walls:
+ros2 launch mbot_competition event2.launch.py mode:=event2_recovery tags_on_walls:=false
 ```
 
 This mode uses AprilTag observations to support localization recovery when the lidar alone can't decide.
