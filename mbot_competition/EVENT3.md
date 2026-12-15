@@ -58,6 +58,9 @@ by 180°: where the lidar fits several places, it turns on the spot until it see
 one. Leave room to turn. A crate that
 can't be reached yet is left for later; one that fails is tried once more.
 
+Both runs are recorded in `~/mbot_ros_labs/mbot_rosbags/`: the mapping run as `event2_explore_<date>`, the
+mission as `event3_<date>`, with every node's messages.
+
 ## In the simulator
 
 `make sim-e3`, `make sim-e3 PLACE=touch`, or `make sim-e3 CRATE=2` for one pick-up. The log's

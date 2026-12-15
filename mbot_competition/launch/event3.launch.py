@@ -1,8 +1,10 @@
 import os
+from datetime import datetime
 
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
+    ExecuteProcess,
     GroupAction,
     IncludeLaunchDescription,
     TimerAction,
@@ -94,7 +96,21 @@ def generate_launch_description():
         condition=IfCondition(start_foxglove),
     )
 
+    # As in event1/event2.launch.py, to replay or analyse the run later; /rosout: every node's messages
+    bag_dir = os.path.expanduser('~/mbot_ros_labs/mbot_rosbags')
+    os.makedirs(bag_dir, exist_ok=True)
+    record = ExecuteProcess(
+        cmd=['ros2', 'bag', 'record', '-o',
+             os.path.join(bag_dir, 'event3_' + datetime.now().strftime('%Y-%m-%d_%H-%M-%S')),
+             '/scan', '/odom', '/tf', '/tf_static', '/imu', '/cmd_vel', '/cmd_vel_nav', '/goal_pose', '/map_nav',
+             '/detections', '/global_candidates', '/rosout'],
+        name='bag_record',
+        output='screen',
+        condition=IfCondition(LaunchConfiguration('record')),
+    )
+
     return LaunchDescription([
+        DeclareLaunchArgument('record', default_value='true', description='record the run to a bag in mbot_rosbags'),
         DeclareLaunchArgument(
             'config',
             default_value=PathJoinSubstitution([
@@ -125,6 +141,7 @@ def generate_launch_description():
         ),
 
         hardware,
+        record,
         scan_filter,
         navigation,
         vision,
