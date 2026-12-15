@@ -171,7 +171,7 @@ class Warehouse:
         self.crates, self.problems = read_survey(survey_file, float(cfg.get('red_from_x', 0.85)))
         self.obstacles = {(c, i): p for c in self.crates for i, p in self.crates[c].items()}
         self.walls, self.grid, self.driving, self.carrying = None, None, False, False
-        self.off_stacks = CARRY_EXTRA      # m: what a carried crate keeps to the finished stacks, less if there's no way
+        self.off_walls = self.off_stacks = CARRY_EXTRA     # m: what a carried crate keeps to them, less if there's no way
         self.fork = CrateDock(mission, mission.tf_buffer, mission.cmd_pub, 0).fork
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.map_pub = mission.create_publisher(OccupancyGrid, '/map_nav', latched)
@@ -206,7 +206,7 @@ class Warehouse:
             if color == 'green' and self.crates['red'].get(odd) == (x, y, yaw):     # placed on its match
                 stacks |= here
         # Stacking carries the crate, and the fork, above the crates on the floor: only walls and stacks are in its way
-        extra = CARRY_EXTRA if self.carrying else FORK_EXTRA
+        extra = self.off_walls if self.carrying else FORK_EXTRA
         over = 0.0 if self.carrying and self.place == 'stack' else extra
         full = (dilate(walls, int(round(extra / info.resolution))) | dilate(full, int(round(over / info.resolution)))
                 | dilate(stacks, int(round((self.off_stacks if self.carrying else over) / info.resolution))))
@@ -354,7 +354,9 @@ class Warehouse:
         red = self.crates['red'][odd]
         stack = self.place == 'stack'
         if stack:         # from any side: the prongs stay in the green one's slots, above the red one
-            for self.off_stacks in (CARRY_EXTRA, CARRY_EXTRA / 2, 0.0):     # a stack can narrow the only way (layout 7)
+            # Less room only if there's no way: a stack can narrow the only one (layout 7), and so can a 38 cm doorway
+            for self.off_walls, self.off_stacks in (
+                    (w, s) for w in (CARRY_EXTRA, 0.06, FORK_EXTRA) for s in (CARRY_EXTRA, CARRY_EXTRA / 2, 0.0)):
                 self.publish_map()
                 spots = self.spots(red, ANY_SIDE, (0.40, 0.35, 0.30))
                 there = self.within_reach(spots)

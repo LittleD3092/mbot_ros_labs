@@ -88,6 +88,31 @@ b[:, 20] = True
 assert not reachable(b, (30, 5))[30, 35] and reachable(b, (30, 5))[5, 5]
 print('reach self-check OK')
 
+# Carrying through a doorway: the usual room to the walls if there's a way, less if there isn't
+from types import SimpleNamespace
+from nav_msgs.msg import MapMetaData
+from std_msgs.msg import Header
+from mbot_competition.warehouse import CARRY_EXTRA, FORK_EXTRA, Warehouse
+
+
+def carried_through(gap):
+    """The room to the walls put() settles on, for a doorway of `gap` cells (2 cm) between robot and red crate."""
+    cells = np.zeros((100, 100), np.int8)
+    cells[:, 50], cells[40:40 + gap, 50] = 100, 0
+    w = SimpleNamespace(
+        walls=SimpleNamespace(header=Header(), data=cells.ravel(), info=MapMetaData(resolution=0.02, width=100, height=100)),
+        obstacles={}, crates={'red': {1: (1.6, 1.0, 0.0)}}, place='stack', carrying=True, off_walls=None, off_stacks=None,
+        m=SimpleNamespace(_current_pose=lambda: dict(x=0.4, y=1.0)), log=SimpleNamespace(error=lambda _: None),
+        spots=lambda *_: [(1.4, 1.0, 0.0, 0.3, 0.0)], drive=lambda *_: False, put_down_here=lambda: None)
+    w.publish_map = lambda: setattr(w.m, 'map_msg', Warehouse.grown_map(w))
+    w.within_reach = lambda spots: Warehouse.within_reach(w, spots)
+    Warehouse.put(w, 1, [])
+    return w.off_walls
+
+
+assert [carried_through(g) for g in (26, 19, 17)] == [CARRY_EXTRA, 0.06, FORK_EXTRA]
+print('doorway self-check OK')
+
 # The sim's random start: in the red area, off the boxes, and not always the same
 for layout in range(8):
     if layout:

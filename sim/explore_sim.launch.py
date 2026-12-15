@@ -124,8 +124,6 @@ def generate_launch_description():
         DeclareLaunchArgument('tags_out', default_value='/tmp/sim_tags.yaml',
                               description='where tag_mapper saves the survey (Level 1)'),
         DeclareLaunchArgument('grow', default_value='0.0', description='tag_mapper: extra room for the fork, m'),
-        DeclareLaunchArgument('keep_walls', default_value='0.0',
-                              description="slam_node: beams don't erase walls this close before their end, m (Event 3)"),
         DeclareLaunchArgument('look_first', default_value='',
                               description='exploring: look from here first, "x y deg, x y deg, ..." (map frame)'),
         DeclareLaunchArgument('floor_first', default_value='false',
