@@ -234,8 +234,6 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument('grow', default_value='0.0',
                               description='extra room (m) the planner keeps, e.g. 0.04 with the fork on'),
-        DeclareLaunchArgument('keep_walls', default_value='0.0',
-                              description="slam_node: beams don't erase walls this close before their end, m (Event 3)"),
         DeclareLaunchArgument('look_first', default_value='',
                               description='exploring: look from here first, "x y deg, x y deg, ..." (map frame)'),
         DeclareLaunchArgument('floor_first', default_value='false',
