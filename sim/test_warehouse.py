@@ -55,3 +55,12 @@ assert near_way(0.37, 0.57, -0.03, 0.50, [(0.06, 0.62, 0.0)])            # besid
 assert not near_way(0.37, 0.57, -0.03, 0.50, [(0.06, 0.70, 0.0)])        # further off: fine
 assert not near_way(0.37, 0.57, -0.03, 0.50, [(-0.25, 0.48, 0.0)])       # behind the crate to pick up: fine
 print('run-up self-check OK')
+
+# The sim's random start: in the red area, off the boxes, and not always the same
+for layout in range(8):
+    if layout:
+        arena.shuffle(layout)
+    starts = [arena.red_start(s) for s in range(40)]
+    assert len(set(starts)) == 40 and arena.red_start(3) == starts[3]
+    assert all(x > 0.8 and math.dist((x, y), arena.m(c)) > 0.24 for x, y, _ in starts for c, _, _ in arena.GREEN + arena.RED)
+print('red start self-check OK')

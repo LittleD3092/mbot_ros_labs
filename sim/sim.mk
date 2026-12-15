@@ -67,12 +67,14 @@ sim-e2l2 sim-e2l3: sim-build
 #   make sim-e3               stacking each crate on its match (100 points)
 #   make sim-e3 PLACE=touch   pushing them together instead (50 points)
 #   make sim-e3 LAYOUT=7      random crate positions and IDs no. 7, instead of the picture's
+#   make sim-e3 SEED=3        the scored run starts at a random pose in the red area; SEED: repeatable
+#   make sim-e3 START="1.4 0 1.57"  ... or at this one (m, rad, from the mapping run's START)
 #   make sim-e3 CRATE=2       no mapping: only pick up one green crate, 0-3, from right in front of it
 CRATE ?=
 PLACE ?= stack
 sim-e3: sim-build
 	xhost +local: >/dev/null
-	$(SIM_DOCKER) -e FRESH=$(FRESH) --name $(CONTAINER) $(IMAGE) bash -c 'source install/setup.bash && \
+	$(SIM_DOCKER) -e FRESH=$(FRESH) -e START="$(START)" -e SEED=$(SEED) --name $(CONTAINER) $(IMAGE) bash -c 'source install/setup.bash && \
 	  $(if $(CRATE),ros2 launch sim/warehouse_sim.launch.py crate:=$(CRATE) $(if $(LAYOUT),layout:=$(LAYOUT)),sim/event3_sim.sh $(PLACE) $(LAYOUT))'
 
 # Global (initial) localization on random mazes: each trial makes a new maze, starts the fake

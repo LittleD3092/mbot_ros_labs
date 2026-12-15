@@ -42,7 +42,7 @@ python3 servo_jog.py [servo_id]      # default ID 1
 | `W` / `S` | +50 / -50 counts (~4°) |
 | `+` / `-` | +200 / -200 counts (~18°) |
 | `b` | the fork is all the way down now: count heights from here |
-| `u` / `d` | after `b`: go to the full lift (127 mm) / the bottom in one move |
+| `u` / `d` | after `b`: go to the full lift (135 mm) / the bottom in one move |
 | `e` | show the servo's error status (`32` = overload) |
 | `q` | quit (torque off) |
 
@@ -50,13 +50,19 @@ python3 servo_jog.py [servo_id]      # default ID 1
 mode, where the count simply goes on past a turn, so the fork can be attached at any servo
 position. It runs the servo slowly (speed 50) while testing.
 
+## Pick up and stack, without the mission
+
+`python3 stack_crate.py 5 7` picks up the crate showing tag 5, stacks it on the one showing tag 7 and
+backs off. It starts the lidar, the camera and the fork controller itself if they aren't running, and
+waits for Enter before each part. The workspace has to be sourced.
+
 ## After putting the rack back on
 
 Nothing to write down or calibrate: heights are counted from the bottom.
 
 1. Run `servo_jog.py`, press `f`, push the fork all the way down by hand, press `b`.
-2. `u` lifts it to 127 mm, `d` brings it down. Once, measure the real height after `u`. If it's not
-   127 mm, change `COUNTS_PER_MM` to its value x 127 / measured (Event 3's `forklift.yaml` has the
+2. `u` lifts it to 135 mm, `d` brings it down. Once, measure the real height after `u`. If it's not
+   135 mm, change `COUNTS_PER_MM` to its value x 135 / measured (Event 3's `forklift.yaml` has the
    same number). If the fork tries to go down, make it negative.
 3. If the servo strains, skips or stops before that, press `f`: check the rack's teeth, not the script.
 

@@ -278,8 +278,8 @@ class Warehouse:
         """Carry the crate to its red one and place it. Where it ended up: ('placed', pose) or ('failed', pose)."""
         red = self.crates['red'][odd]
         stack = self.place == 'stack'
-        if stack:         # only onto the fork sides: the same slots carry both
-            spots = self.spots(red, (0.0, math.pi), (0.40, 0.35, 0.30))
+        if stack:         # from any side: the prongs stay in the green one's slots, above the red one
+            spots = self.spots(red, ANY_SIDE, (0.40, 0.35, 0.30))
         else:
             spots = self.spots(red, ANY_SIDE, TOUCH_FROM)
             good = {side: self.keeps_room(odd, side, others) for side in {s[4] for s in spots}}
@@ -314,7 +314,8 @@ class Warehouse:
         if not todo:
             self.log.error('No pair of crates in the survey')
             return False
-        if not self.m._capture_start() or not self.m._spin_wait(lambda: self.walls is not None, 10, '/map'):
+        # The arena looks nearly the same turned by 180 deg: the lidar alone often can't tell where it is
+        if not self.m.recover_localization() or not self.m._capture_start() or not self.m._spin_wait(lambda: self.walls is not None, 10, '/map'):
             return False
         if not self.fork('/forklift/lower'):     # nothing works without the fork: say so before driving
             return False

@@ -5,6 +5,8 @@
 #
 #   sim/event3_sim.sh [PLACE] [LAYOUT]   stack (default) or touch; random crate layout no. LAYOUT
 # Env: FRESH=1 map again even if sim_runs/event3[_layoutN] has a map of this arena; VIEW=false no windows.
+#      START="x y theta" where the scored run starts (from START on the picture), instead of a random pose in
+#      the red area; SEED=n repeatable random start.
 set -m   # own process groups, so the mapping launch can be stopped with SIGINT
 PLACE=${1:-stack} LAYOUT=$2 VIEW=${VIEW:-true}
 OUT=$PWD/sim_runs/event3${LAYOUT:+_layout$LAYOUT}
@@ -37,4 +39,4 @@ else
 fi
 
 echo "== Scored run. Output also saved to $OUT/mission.log"
-ros2 launch sim/warehouse_sim.launch.py place:="$PLACE" ${LAYOUT:+layout:="$LAYOUT"} explored:="$OUT" viewer:="$VIEW" 2>&1 | tee "$OUT/mission.log"
+ros2 launch sim/warehouse_sim.launch.py place:="$PLACE" ${LAYOUT:+layout:="$LAYOUT"} ${START:+start:="$START"} ${SEED:+start_seed:="$SEED"} explored:="$OUT" viewer:="$VIEW" 2>&1 | tee "$OUT/mission.log"

@@ -51,7 +51,7 @@ event2:
 # START, facing the right of the competition page's picture). 0.55 is the middle of the corridor
 # between the green rooms and the wall of the red area (0.85).
 event3:
-  place: touch                     # stack: 100 points a pair, needs ~127 mm of lift. touch: 50, ~95 mm
+  place: stack                     # 100 points a pair, carried at 139 mm. touch: 50, at 95 mm, where the crate hides tags
   red_from_x: 0.55
   # The mapping run looks from here first (x y deg): in the corridor, into each of the three cells on the
   # left, farthest crate 0.9 m away. Then it explores for what's missing.

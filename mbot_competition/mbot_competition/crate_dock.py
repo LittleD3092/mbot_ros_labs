@@ -21,6 +21,7 @@ import numpy as np
 import rclpy
 from geometry_msgs.msg import Twist
 from rclpy.node import Node
+from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import LaserScan
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
@@ -245,8 +246,11 @@ class CrateDock:
         call = client.call_async(Trigger.Request())
         rclpy.spin_until_future_complete(self.node, call, timeout_sec=timeout)
         ok = call.done() and call.result().success
-        (self.node.get_logger().info if ok else self.node.get_logger().error)(
-            f'{service}: {call.result().message if call.done() else "no answer"}')
+        text = f'{service}: {call.result().message if call.done() else "no answer"}'
+        if ok:          # rclpy crashes when one line of code logs at two levels
+            self.node.get_logger().info(text)
+        else:
+            self.node.get_logger().error(text)
         return ok
 
     def pick(self, stop=0.09, up='/forklift/lift'):
@@ -256,7 +260,8 @@ class CrateDock:
 
 
 def main():
-    rclpy.init()
+    # rclpy's own Ctrl-C handler would shut ROS down before the wheels could be told to stop
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = Node('crate_dock')
     tag = node.declare_parameter('tag_id', 1).value
     pick = node.declare_parameter('pick', False).value

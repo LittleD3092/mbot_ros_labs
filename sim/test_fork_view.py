@@ -13,7 +13,7 @@ rclpy.init(args=['--ros-args', '-p', f'map_yaml:={d}/world.yaml', '-p', f'tags_y
                  '-p', f'start_x:={x}', '-p', f'start_y:={y}', '-p', f'start_theta:={yaw}'])
 node = physics_mbot.PhysicsMBot()
 r, seen = node.robot, {}
-for mm in range(0, 131, 5):
+for mm in range(0, 141, 5):
     r.d.qpos[r.lift_adr] = mm / 1000
     mujoco.mj_forward(r.m, r.d)
     tags = fake_camera.visible_tags(node.boxes, node.world, *fake_camera.camera_pose(r.x, r.y, r.theta))

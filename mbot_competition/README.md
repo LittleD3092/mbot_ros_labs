@@ -13,7 +13,7 @@ Competition-specific mission logic, navigation, and SLAM are maintained in `mbot
 - **AprilTag mapping:** `tag_mapper` records tag positions in the map frame.
 - **Event 3:** Warehouse mapping, the pick-and-stack mission, and the forklift controller.
 
-Events 1 and 2 have been run on the robot. Event 3 has only been run in the simulator. Competition-specific routes, surveyed tag and crate positions, forklift geometry, and safe servo travel limits must be verified before use.
+Events 1 and 2 have been run on the robot. Event 3's full mission has only been run in the simulator; on the robot, picking up one crate and stacking it on another has worked once. Competition-specific routes, surveyed tag and crate positions, forklift geometry, and safe servo travel limits must be verified before use.
 
 ---
 
@@ -475,7 +475,7 @@ The mission is designed to:
 - Lower and stack the crate.
 - Repeat for all four crate pairs.
 
-**Important limitation:** the mission has only been run in the simulator so far. Before relying on it, test on the robot that the fork picks up a crate, and for stacking, that a lifted crate clears another one.
+**Important limitation:** the full mission has only been run in the simulator so far. On the robot, picking up one crate and stacking it on another has worked once (2026-12-14).
 
 Preliminary mapping and the scored warehouse mission are separate runs. Do not start the scored mission until the map and all mission configurations have been verified. Test the complete operation in a controlled environment before competition use.
 
@@ -483,14 +483,14 @@ Preliminary mapping and the scored warehouse mission are separate runs. Do not s
 
 ## 6. Forklift Controller
 
-The forklift controller has hardware disabled by default.
+The forklift controller's hardware is enabled in `config/forklift.yaml`, with the values measured on MBot `mbot-PM-team12-dianmouw` and its v7 fork. On another robot or fork, set `enable_hardware: false` until you have checked them.
 
 Install and configure `mbot_servo_lib` using its own README before attempting hardware operation.
 
 Only enable the hardware after verifying the mechanism, servo connection, mechanical limits, and clearances.
 
 Heights are in mm above the bottom, in `config/forklift.yaml`. The bottom is wherever the fork is when
-the controller starts, so **the fork must be all the way down**. Set `enable_hardware: true` there and
+the controller starts, so **the fork must be all the way down**. For another fork,
 check `counts_per_mm` once, as the file describes. `event3.launch.py` starts the controller by itself;
 to try it alone:
 

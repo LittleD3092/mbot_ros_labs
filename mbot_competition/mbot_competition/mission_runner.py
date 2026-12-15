@@ -248,7 +248,7 @@ class CompetitionMission(Node):
         else:
             self.get_logger().warn('Could not calculate final pose error')
 
-    def _load_tag_positions(self):
+    def _load_tags(self):
         event2 = self.cfg.get('event2', {})
         path = self.get_parameter('tag_positions_file').value
         if not path:
@@ -259,8 +259,10 @@ class CompetitionMission(Node):
             raise RuntimeError(f'Tag positions file missing: {path}. Run tag_mapper first.')
         with open(path, 'r', encoding='utf-8') as f:
             data = yaml.safe_load(f) or {}
-        tags = data.get('tags', [])
-        return {int(t['id']): t for t in tags}
+        return data.get('tags', [])
+
+    def _load_tag_positions(self):
+        return {int(t['id']): t for t in self._load_tags()}
 
     def _approach(self, tag):
         """Where to stand for a tag, facing the tag's face centre: on an arc in front of a face
@@ -431,12 +433,12 @@ class CompetitionMission(Node):
         self._log_pose_error()
         return ok and all_reached and len(ids) == required
 
-    def _recover_localization(self):
-        # localization_node runs with global_init (event2.launch.py): it finds the start pose
+    def recover_localization(self):
+        # localization_node runs with global_init (event2.launch.py, event3.launch.py): it finds the start pose
         # by matching the lidar scan against the map, then publishes map->base. Keep still until then.
         # Where the scan fits several places equally (a symmetric room, sim Event 2 world), it
         # waits and lists them on /global_candidates: a surveyed tag in view picks one.
-        tags = self._load_tag_positions()  # fail now, not after localizing, if the patrol has no tags
+        tags = self._load_tags()  # fail now, not after localizing, if the patrol has no tags
         self.candidates, self.candidates_at, self.scan = [], 0.0, None
         self.tag_seen = False
         self.create_subscription(PoseArray, '/global_candidates', self._candidates_cb, 10)
@@ -460,6 +462,8 @@ class CompetitionMission(Node):
                 placed = self._odom_yaw()   # TF may not be in yet at the start
             if self._current_pose() is not None:
                 self.cmd_pub.publish(Twist())
+                if self.mode == 'event3_warehouse':
+                    return True
                 turned = self._odom_yaw()
                 if placed is not None and turned is not None and abs(wrap_angle(turned - placed)) > 0.05:
                     p = self._current_pose()
@@ -549,10 +553,11 @@ class CompetitionMission(Node):
 
     def _pick_by_tag(self, tags):
         """Of the tied candidates, the one that puts a tag seen now where Level 1 surveyed its
-        box (within 0.2 m), if every clearly different candidate puts it over 0.3 m away."""
+        box (within 0.2 m), if every clearly different candidate puts it over 0.3 m away.
+        Event 3 has each ID twice, on a green and a red crate: the nearer one counts."""
         if len(self.candidates) < 2:
             return None
-        for tag_id, tag in tags.items():
+        for tag_id in sorted({int(t['id']) for t in tags}):
             try:
                 tf = self.tf_buffer.lookup_transform(self.base_frame, f'{TAG_FRAME_PREFIX}{tag_id}',
                                                      rclpy.time.Time())
@@ -564,8 +569,9 @@ class CompetitionMission(Node):
 
             def err(p):
                 yaw = yaw_from_quaternion(p.orientation)
-                return math.hypot(p.position.x + math.cos(yaw) * bx - math.sin(yaw) * by - float(tag['x']),
-                                  p.position.y + math.sin(yaw) * bx + math.cos(yaw) * by - float(tag['y']))
+                x = p.position.x + math.cos(yaw) * bx - math.sin(yaw) * by
+                y = p.position.y + math.sin(yaw) * bx + math.cos(yaw) * by
+                return min(math.hypot(x - float(t['x']), y - float(t['y'])) for t in tags if int(t['id']) == tag_id)
             # The best lidar fit (localization_node lists them best first) that agrees with the
             # tag; not the smallest tag error: up close a tag barely constrains the heading.
             best = next((p for p in self.candidates if err(p) < 0.2), None)
@@ -607,7 +613,7 @@ class CompetitionMission(Node):
         if self.mode == 'event2_patrol':
             return self._patrol()
         if self.mode == 'event2_recovery':
-            return self._recover_localization()
+            return self.recover_localization()
         if self.mode == 'event3_warehouse':
             return self._warehouse()
         self.get_logger().error(f'Unknown mode: {self.mode}')

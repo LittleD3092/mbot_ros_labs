@@ -41,8 +41,8 @@ PRONG_LEN, PRONG_Y, PRONG_Z = 0.075, (0.008, 0.036), (0.003, 0.008)
 # The rounded tips: (m from the tip, half width less than the prong's)
 TIP = ((0.0003, 0.0076), (0.001, 0.0058), (0.002, 0.0041), (0.004, 0.0021), (0.006, 0.0009), (0.010, 0.0))
 PLATE_HALF, POST_Y, RACK_H = 0.059, (-0.039, -0.020), 0.174
-GROUND_GAP = 0.002                # guess: under the rack when it's all the way down
-LIFT_SPEED, LIFT_FORCE = 0.04, 20.0    # guess: m/s, N
+GROUND_GAP = 0.0005               # under the rack when it's all the way down: the prongs' upper side at ~8 mm
+LIFT_SPEED, LIFT_FORCE = 0.028, 20.0    # m/s, as `speed` in forklift.yaml; guess: N
 # ---- Robot
 MASS, PUSH_FORCE, SIDE_FORCE, TURN_TORQUE = 1.5, 8.0, 15.0, 0.6   # guess: what the tyres hold
 LIDAR_HEIGHT = fake_mbot.BASE_LINK_Z + fake_mbot.LIDAR_Z
@@ -244,7 +244,7 @@ class PhysicsMBot(fake_mbot.FakeMBot):
     def __init__(self):
         super().__init__()
         # Fork heights (m), as in config/forklift.yaml: carry, above a crate, set down on a crate
-        self.heights = {'lift': 0.095, 'raise': 0.127, 'release': 0.1195, 'lower': 0.0}
+        self.heights = {'lift': 0.095, 'raise': 0.139, 'release': 0.1245, 'lower': 0.0035}
         shift = self.declare_parameter('tag_shift', 0.0).value
         for b in self.boxes:
             b.movable, b.z, b.tag_shift = getattr(b, 'movable', True), 0.0, shift

@@ -28,6 +28,23 @@ def m(p):
     return (p[0] - START_PX[0]) * SQUARE / PX, (START_PX[1] - p[1]) * SQUARE / PX
 
 
+def free(p, gap):
+    """Whether (pixels) p is inside the arena, more than `gap` m from every wall and post."""
+    px = PX / SQUARE
+    return 49 < p[0] < 869 and 45 < p[1] < 865 and all(
+        math.dist(p, [min(max(v, min(e)), max(e)) for v, e in zip(p, zip(a, b))]) > gap * px for a, b in WALLS) and all(
+            math.hypot(*(max(abs(v - q) - POST / 2 * px, 0) for v, q in zip(p, c))) > gap * px for c in POSTS)
+
+
+def red_start(seed=None):
+    """Where the scored run starts: a random pose in the red area, with room to turn (the fork's tips are at 0.16 m)."""
+    rnd = random.Random(seed)
+    while True:
+        p = rnd.uniform(459, 869), rnd.uniform(45, 865)
+        if free(p, 0.18) and all(math.dist(p, c) > 0.25 * PX / SQUARE for c, _, _ in GREEN + RED):
+            return *m(p), rnd.uniform(-math.pi, math.pi)
+
+
 def shuffle(seed):
     """Random crates instead of the picture's: green in the rooms on the left, red in the area on the right.
     Every crate has a fork side with room in front of it, and they stand apart."""
@@ -41,10 +58,6 @@ def shuffle(seed):
             c, yaw = (rnd.uniform(x0, x1), rnd.uniform(y0, y1)), rnd.uniform(-180, 180)
             ahead = [(c[0] + s * d * px * math.cos(math.radians(yaw)), c[1] - s * d * px * math.sin(math.radians(yaw)))
                      for s in (1, -1) for d in (0.09, 0.20, room)]      # in front of both fork sides
-            def free(p, gap):
-                return all(math.dist(p, [min(max(v, min(e)), max(e)) for v, e in zip(p, zip(a, b))]) > gap * px
-                           for a, b in WALLS) and 49 < p[0] < 869 and 45 < p[1] < 865 and all(
-                               math.hypot(*(max(abs(v - q) - POST / 2 * px, 0) for v, q in zip(p, c))) > gap * px for c in POSTS)
             clear = [all(free(p, 0.15) and all(math.dist(p, o[0]) > 0.22 * px for o in crates) for p in ahead[k:k + 3][1:])
                      for k in (0, 3)]
             if free(c, 0.10) and any(clear) and all(math.dist(c, o[0]) > apart * px for o in crates):

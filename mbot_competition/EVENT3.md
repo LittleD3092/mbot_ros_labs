@@ -4,7 +4,7 @@ Two runs: explore before the timer starts, then the scored mission.
 
 ## 1. Set up once
 
-- **Fork** (`config/forklift.yaml`): set `enable_hardware: true`, and check `counts_per_mm` once as
+- **Fork** (`config/forklift.yaml`): for another fork than the v7 one, check `counts_per_mm` once as
   described there. After that nothing needs calibrating when the rack has been off, but **the fork
   must be all the way down at every launch**: that position is taken as the bottom.
 - **Which crates are green** (`event3.red_from_x` in `config/competition.yaml`): both colours carry the
@@ -53,7 +53,9 @@ ros2 launch mbot_competition event3.launch.py place:=stack    # 100 points a pai
 ros2 launch mbot_competition event3.launch.py place:=touch    # 50 points a pair
 ```
 
-It finds its own start pose with the lidar, so it can start anywhere on the map. A crate that
+It finds its own start pose, so it can start anywhere on the map. The arena looks nearly the same turned
+by 180°: where the lidar fits several places, it turns on the spot until it sees a crate's tag, which picks
+one. Leave room to turn. A crate that
 can't be reached yet is left for later; one that fails is tried once more.
 
 ## In the simulator

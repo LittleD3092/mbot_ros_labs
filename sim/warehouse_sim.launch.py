@@ -30,6 +30,10 @@ def stack(context):
     if crate:
         crate = int(crate)
         x, y, yaw, tag = warehouse.in_front(crate)
+    else:       # as in the competition: somewhere in the red area
+        x, y, yaw = map(float, arg('start').split()) if arg('start') else warehouse.red_start(
+            int(arg('start_seed')) if arg('start_seed') else None)
+        print(f'== Start (red area): {x:.2f} {y:.2f} {yaw:.2f}', flush=True)
     warehouse.write(folder, without=[1] if crate == 0 else [])   # crate 1 blocks crate 0
     warehouse.survey(folder, seed)
     explored = arg('explored')
@@ -72,6 +76,8 @@ def generate_launch_description():
         DeclareLaunchArgument('layout', default_value='', description='a number: random crates, instead of the picture\'s'),
         DeclareLaunchArgument('explored', default_value='',
                               description='folder with map.yaml and tags.yaml from explore_sim, instead of the true ones'),
+        DeclareLaunchArgument('start', default_value='', description='"x y theta", instead of a random pose in the red area'),
+        DeclareLaunchArgument('start_seed', default_value='', description='a number: repeatable random start'),
         DeclareLaunchArgument('seed', default_value='0', description='survey error and odometry noise'),
         DeclareLaunchArgument('viewer', default_value='true'),
         DeclareLaunchArgument('rviz', default_value=LaunchConfiguration('viewer')),
