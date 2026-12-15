@@ -62,6 +62,10 @@ def main():
     rows = np.nonzero(seen[:, 44])[0]
     assert all(abs(math.atan2((r + 0.5) * RES - 0.75, xs(44) - 1.6)) <= wc.HALF_FOV + 0.05 for r in rows)
 
+    # Real arena: a crate 0.21 m away, 20 deg off the middle, has its tag cut off; 0.5 m away it doesn't
+    view = lambda d, off: bool(node.in_view(0.0, 0.0, 0.0, d * math.cos(math.radians(off)), d * math.sin(math.radians(off))))
+    assert not view(0.21, 20) and view(0.21, 10) and view(0.5, 20) and not view(0.5, 26) and not view(0.04, 0)
+
     node.publish_viewpoints()
     vps = [v[:3] for v in node.vps]
     first = list(vps)

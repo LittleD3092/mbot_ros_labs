@@ -33,7 +33,9 @@ from tf2_ros import Buffer, TransformListener
 from visualization_msgs.msg import MarkerArray
 
 RANGE = 0.8                     # m: tag_mapper uses detections up to 0.9 m
-HALF_FOV = math.radians(25)     # camera is +-29.6 deg; the whole tag must be in the image
+HALF_FOV = math.radians(25)     # camera is +-29.6 deg; the whole tag must be in the image ...
+IMAGE_EDGE, TAG_HALF = math.radians(29.6), 0.04   # ... also up close (m): a crate 0.21 m away, 20 deg off, was
+                                # ticked off in the real arena with its tag cut off by the image's edge
 VIEW_DISTANCE = (0.30, 0.60)    # m: viewpoint distance from the wall it is for
 CLEARANCE = 0.15                # m: viewpoints this far from any wall (planner keeps 0.13)
 OCCUPIED = 50                   # same thresholds as mbot_nav's ObstacleDistanceGrid
@@ -215,7 +217,9 @@ class WallChecker(Node):
         """Walls (wx, wy) the camera at (x, y, heading) has in view, ignoring other walls."""
         dx, dy = wx - x, wy - y
         off = np.abs(np.arctan2(np.sin(np.arctan2(dy, dx) - heading), np.cos(np.arctan2(dy, dx) - heading)))
-        return (np.hypot(dx, dy) <= RANGE) & (off <= HALF_FOV)
+        d = np.hypot(dx, dy)
+        tag = np.arctan2(TAG_HALF, np.maximum(d - 0.05, 0.001))      # half its width; on a box's face, 5 cm nearer
+        return (d <= RANGE) & (off <= np.minimum(HALF_FOV, IMAGE_EDGE - tag))
 
     def look(self):
         with self.lock:

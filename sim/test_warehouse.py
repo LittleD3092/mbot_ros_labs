@@ -56,6 +56,13 @@ assert not near_way(0.37, 0.57, -0.03, 0.50, [(0.06, 0.70, 0.0)])        # furth
 assert not near_way(0.37, 0.57, -0.03, 0.50, [(-0.25, 0.48, 0.0)])       # behind the crate to pick up: fine
 print('run-up self-check OK')
 
+# The real arena, 2026-12-15: crate 7 beside the end of a wall. Coming from the west the robot hit that post
+from mbot_competition.warehouse import tight
+px, py = (g.ravel() for g in np.meshgrid(np.arange(1.33, 1.43, 0.02), np.arange(1.47, 1.58, 0.02)))
+assert tight(1.497, 1.622, math.radians(172), 0.14, px, py)
+assert not tight(1.497, 1.622, math.radians(82), 0.14, px, py)
+print('run-up room self-check OK')
+
 # The sim's random start: in the red area, off the boxes, and not always the same
 for layout in range(8):
     if layout:

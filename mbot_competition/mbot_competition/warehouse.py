@@ -39,6 +39,7 @@ PICK_STOP = 0.09                  # m, robot centre to the crate's face with the
 TOUCH_STOP = PICK_STOP + 2 * HALF - 0.007
 ROOM = (0.13, 0.11)               # m: free around a spot on the grown map: the planner's clearance, then its fallback
 RUN_ROOM = 0.14                   # m, robot's path to another crate's middle: half of each (0.125) and the map's error
+BODY_ROOM = 0.11                  # m, robot's centre to a wall beside it at a crate: its body and 1 cm
 ANY_SIDE = (0.0, math.pi, math.pi / 2, -math.pi / 2)
 TOUCH_FROM = (0.50, 0.45, 0.40)   # m from the red face: closer, the crate on the fork hides its tag (stacking carries higher)
 
@@ -85,6 +86,13 @@ def near_way(x0, y0, x1, y1, crates):
         if math.hypot(c[0] - x0 - t * dx, c[1] - y0 - t * dy) < RUN_ROOM:
             return True
     return False
+
+
+def tight(x, y, out, end, wx, wy):
+    """Whether a wall (cells wx, wy) is in the body's way at the end of the run-up to the crate at (x, y), on its
+    side facing `out`; end: the robot's centre to the crate's, there. A post beside the crate was hit that way."""
+    return any(np.min(np.hypot(wx - x - d * math.cos(out), wy - y - d * math.sin(out)), initial=math.inf) < BODY_ROOM
+               for d in (end, end + 0.05))
 
 
 def turning_spot(x, y, yaw, wx, wy, crates, forward=0.0, beside=0.19):
@@ -144,24 +152,34 @@ class Warehouse:
         info = self.walls.info
         cells = np.array(self.walls.data, dtype=np.int8).reshape(info.height, info.width)
         walls = cells >= 50
-        full = np.zeros_like(walls)
+        full, stacks = np.zeros_like(walls), np.zeros_like(walls)
         gy, gx = np.mgrid[:info.height, :info.width]
         px = info.origin.position.x + (gx + 0.5) * info.resolution
         py = info.origin.position.y + (gy + 0.5) * info.resolution
-        for x, y, yaw in self.obstacles.values():
+        for (color, odd), (x, y, yaw) in self.obstacles.items():
             c, s, h = math.cos(yaw), math.sin(yaw), HALF + info.resolution   # as in tag_mapper
-            full |= (np.abs(c * (px - x) + s * (py - y)) <= h) & (np.abs(-s * (px - x) + c * (py - y)) <= h)
-        # Stacking carries the crate, and the fork, above the crates on the floor: only walls are in its way
+            here = (np.abs(c * (px - x) + s * (py - y)) <= h) & (np.abs(-s * (px - x) + c * (py - y)) <= h)
+            full |= here
+            if color == 'green' and self.crates['red'].get(odd) == (x, y, yaw):     # placed on its match
+                stacks |= here
+        # Stacking carries the crate, and the fork, above the crates on the floor: only walls and stacks are in its way
         extra = CARRY_EXTRA if self.carrying else FORK_EXTRA
         over = 0.0 if self.carrying and self.place == 'stack' else extra
-        full = dilate(walls, int(round(extra / info.resolution))) | dilate(full, int(round(over / info.resolution)))
+        full = dilate(walls | stacks, int(round(extra / info.resolution))) | dilate(full, int(round(over / info.resolution)))
         out = OccupancyGrid(header=self.walls.header, info=info)
         out.data = np.where(full, 100, cells).astype(np.int8).ravel().tolist()
         return out
 
     # ---------------------------------------------------------------- moves
-    def spots(self, crate, sides, distances):
-        """Places to line up from: (x, y, yaw, distance to the face, side), roomy ones first, then longest run-up."""
+    def wall_cells(self):
+        """Where the map's wall cells are: x and y (m)."""
+        info = self.walls.info
+        gy, gx = np.where(np.array(self.walls.data).reshape(info.height, info.width) >= 50)
+        return info.origin.position.x + (gx + 0.5) * info.resolution, info.origin.position.y + (gy + 0.5) * info.resolution
+
+    def spots(self, crate, sides, distances, stop=PICK_STOP):
+        """Places to line up from: (x, y, yaw, distance to the face, side), roomy ones first, then longest run-up.
+        Sides where the robot ends up (stop: m from the face) against a wall last."""
         x, y, yaw = crate
         here, out = self.m._current_pose(), []
         for room, d in ((room, d) for room in ROOM for d in distances):
@@ -176,7 +194,9 @@ class Warehouse:
                         some.append((px, py, wrap(a + math.pi), d, side))
                         break
             out += sorted(some, key=lambda s: math.hypot(s[0] - here['x'], s[1] - here['y']) if here else 0)
-        return out
+        wx, wy = self.wall_cells()
+        bad = {side: tight(x, y, yaw + side, HALF + stop, wx, wy) for side in sides}
+        return sorted(out, key=lambda s: bad[s[4]])
 
     def wall_between(self, x, y, cx, cy):
         info, n = self.walls.info, int(math.hypot(cx - x, cy - y) / 0.01)
@@ -250,11 +270,10 @@ class Warehouse:
     def back_to_turn(self, odd, forward):
         """How far straight back (m; negative: forward) the carried crate clears the walls in a turn, or has
         the most room."""
-        p, info = self.m._current_pose(), self.walls.info
+        p = self.m._current_pose()
         if not p:
             return 0.0
-        gy, gx = np.where(np.array(self.walls.data).reshape(info.height, info.width) >= 50)
-        wx, wy = info.origin.position.x + (gx + 0.5) * info.resolution, info.origin.position.y + (gy + 0.5) * info.resolution
+        wx, wy = self.wall_cells()
         others = [c for k, c in self.obstacles.items() if k != ('green', odd)]
         # Carried low, the crate sweeps 0.20 m around the robot: the others' middles have to be 0.27 m away
         return turning_spot(p['x'], p['y'], p['yaw'], wx, wy, others, forward, 0.19 if self.place == 'stack' else 0.27)
@@ -281,7 +300,7 @@ class Warehouse:
         if stack:         # from any side: the prongs stay in the green one's slots, above the red one
             spots = self.spots(red, ANY_SIDE, (0.40, 0.35, 0.30))
         else:
-            spots = self.spots(red, ANY_SIDE, TOUCH_FROM)
+            spots = self.spots(red, ANY_SIDE, TOUCH_FROM, TOUCH_STOP)
             good = {side: self.keeps_room(odd, side, others) for side in {s[4] for s in spots}}
             spots.sort(key=lambda s: not good[s[4]])
         for x, y, yaw, d, side in spots[:4]:
