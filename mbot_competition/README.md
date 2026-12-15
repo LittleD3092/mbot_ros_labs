@@ -131,7 +131,7 @@ passes ~0.43 m from them.
 
 ```bash
 ros2 launch mbot_competition event1.launch.py record:=false                     # accuracy run (saves the map)
-ros2 launch mbot_competition event1.launch.py mode:=event1_speed record:=false  # speed run (0.4 m/s, 1.6 rad/s)
+ros2 launch mbot_competition event1.launch.py mode:=event1_speed record:=false  # speed run (0.3 m/s, 1.2 rad/s)
 ros2 launch mbot_competition event1.launch.py start_foxglove:=false  # without Foxglove
 ```
 
@@ -144,11 +144,11 @@ The speed run only raises the controller's top speed (`speed_linear`) and turn r
 | Speed run | Lap time | End |
 |---|---|---|
 | 0.2 m/s, 0.79 rad/s (accuracy speeds) | 52.7 s | |
-| 0.3 m/s, 1.2 rad/s | 40.4 s | |
-| 0.4 m/s, 1.6 rad/s (default) | 37 s | 3–5 cm, weaves (S shape) on the straights |
+| 0.3 m/s, 1.2 rad/s (default) | 40.4 s | 0.5 cm, ~1 cm past the corners (2026-12-15) |
+| 0.4 m/s, 1.6 rad/s | 36–37 s | 3–5 cm, weaves (S shape) on the straights, ~7 cm past the corners: nearly hit a wall |
 
 At 0.4 the robot overshoots corners and weaves: it reacts to a turn command ~0.1 s late, and
-SLAM's pose is a little older still. If 0.4 proves unreliable, fall back to 0.3 / 1.2.
+SLAM's pose is a little older still.
 
 The mission starts 8 s after launch, after the start pose is captured. Keep the robot still
 until it moves. It logs `Event 1 route done: N s after it left the start` (close to how the
@@ -208,6 +208,9 @@ Event 2 supports three modes.
 
 ```bash
 ros2 launch mbot_competition event2.launch.py
+
+# Boxes with two IDs each (1/2, 3/4, ...) instead of papers on the walls:
+ros2 launch mbot_competition event2.launch.py tags_on_walls:=false
 ```
 
 This mode starts the competition exploration stack, including:
@@ -238,6 +241,17 @@ On competition day, three launches, one per level (Ctrl-C between them):
 3. Level 3: the instructor places the robot; run
    `ros2 launch mbot_competition event2.launch.py mode:=event2_recovery`.
 
+Two options depend on what the tags are on that day; give them at **all three levels**:
+
+- `tags_on_walls` (default `true`): tags can be papers on the walls or boxes with one side showing,
+  with any IDs (0-42210). Every ID counts as one tag in one place, and the robot stops only on the side Level 1
+  read it from. A tag with a wall of the map right at its face is a paper; any other goes into the
+  planner's map as a 10 cm box. A box is only known once its tag has been read: from a side without
+  a tag the robot can drive into it. `tags_on_walls:=false` is for boxes with two IDs each (1/2, 3/4, ...),
+  each on two opposite sides: one stop per box, at whichever side is nearer.
+- `tag_width` (default `0.09`): printed width of the whole tag pattern in metres (not the paper).
+  Measure it: with another size every distance is wrong by the same factor.
+
 Levels 2 and 3 use Level 1's map and tag survey, so Level 1 comes first in every attempt. In the
 sim, `make sim-e2l2` and `make sim-e2l3` do the same (see sim/README.md).
 
@@ -250,10 +264,11 @@ file only lists boxes seen `min_observations` times (3).
 
 The lidar finishes the map before the camera has seen every wall, so `wall_checker` marks the
 wall cells and open-floor points (0.25 m or more from walls) the camera has seen and publishes
-`/wall_viewpoints`: spots facing the ones it has not. After the frontiers run out,
-`exploration_node` drives to those viewpoints (one it can't reach now is tried again later; one
+`/wall_viewpoints`: spots facing the ones it has not. With `tags_on_walls`, each side of a wall
+counts by itself, and only once seen from at most 55 degrees off straight on. After the frontiers
+run out, `exploration_node` drives to those viewpoints (one it can't reach now is tried again later; one
 it has waited 8 s at is dropped) and then returns to the start. Once `tag_mapper` has
-confirmed boxes for all 4 tag ID pairs (1/2, 3/4, 5/6, 7/8), the wall checks stop: the explorer
+confirmed tags in 4 places over 0.3 m apart (`tags_on_walls:=false`: all 4 ID pairs), the wall checks stop: the explorer
 only finishes the frontiers. Its log says
 `Walls checked by the camera: X of Y cells, floor X of Y points; N viewpoints left` every 10 s. The 10 minutes cover Level 1 and the
 patrol together, so the explorer heads home after `explore_time` seconds (default 300) even
@@ -276,6 +291,9 @@ Every run is recorded to `~/mbot_ros_labs/mbot_rosbags/<mode>_<date>_<time>`, as
 ```bash
 ros2 launch mbot_competition event2.launch.py \
   mode:=event2_patrol
+
+# Boxes with two IDs each (1/2, 3/4, ...) instead of papers on the walls:
+ros2 launch mbot_competition event2.launch.py mode:=event2_patrol tags_on_walls:=false
 ```
 
 It loads the map Level 1 just saved. Add `map_name:=<full path, without .yaml>` only for another
@@ -284,10 +302,10 @@ map; the tag boxes still come from Level 1's file (`tag_mapper` always loads tha
 This mode starts map-based localization and navigation, along with the camera and AprilTag detector.
 
 Start it with the robot where Level 1 started: `mission_runner` gives localization that pose (the
-saved map's origin), so no '2D Pose Estimate' is needed. It visits one tag per box (each box has
-two IDs, 1/2, 3/4, ...), in ascending ID order: 0.35 m from the box centre (`stop_distance_m`), facing the tag from up to 45
-degrees off straight on (the nearest spot with room, at the face Level 1 saw most or the opposite
-one), then a 360-degree turn. After the last tag it drives back to the start. In the sim (Event 2 world) Level 1 + Level 2 took
+saved map's origin), so no '2D Pose Estimate' is needed. It visits every tag Level 1
+found (`tags_on_walls:=false`: one per box), in ascending ID order: 0.35 m from the box centre (`stop_distance_m`), facing the tag from up to 45
+degrees off straight on (the nearest spot with room, at the face Level 1 saw most;
+`tags_on_walls:=false`: or the opposite one), then a 360-degree turn. After the last tag it drives back to the start. In the sim (Event 2 world) Level 1 + Level 2 took
 about 250 s and ended 2 cm from the start.
 
 ### Level 3: Localization Recovery
@@ -295,6 +313,9 @@ about 250 s and ended 2 cm from the start.
 ```bash
 ros2 launch mbot_competition event2.launch.py \
   mode:=event2_recovery
+
+# Boxes with two IDs each (1/2, 3/4, ...) instead of papers on the walls:
+ros2 launch mbot_competition event2.launch.py mode:=event2_recovery tags_on_walls:=false
 ```
 
 This mode uses AprilTag observations to support localization recovery when the lidar alone can't decide.

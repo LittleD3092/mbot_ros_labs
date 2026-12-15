@@ -23,6 +23,7 @@ def generate_launch_description():
             'mode': 'event2_explore',
             'map_name': os.path.expanduser('~/mbot_ros_labs/mbot_nav/maps/event3_warehouse_map'),
             'floor_first': 'true',
+            'tags_on_walls': 'false',    # crates, with two IDs each
             'boxes_per_pair': '2',       # green and red
             'explore_time': '480',
             'look_first': look_first,

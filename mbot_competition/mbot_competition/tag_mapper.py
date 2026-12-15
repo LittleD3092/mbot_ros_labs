@@ -6,7 +6,9 @@ The competition's tag boxes (10 cm cube on a 1.8 cm pallet, two IDs on alternate
 into them. For every detection this node takes the tag's pose from TF (apriltag_ros
 publishes camera -> tagCustom48h12:<id>; /detections has no pose), puts the box centre half a
 box behind the tag face, and groups detections by box position (so all IDs on one box share
-one position, whichever side was seen). Then:
+one position, whichever side was seen). With tags_on_walls (Event 2's default) tags may also be
+papers on the walls, or boxes with one side showing, with any IDs: every ID is its own place,
+and a paper is not put in the map as a box. Then:
 
   /map_nav        the input map plus every box from its first detection, as its real square (for
                   navigation_node and exploration_node: launch them with map_topic:=/map_nav)
@@ -88,6 +90,11 @@ class Box:
         """Box heading (its sides are at yaw + k * 90 deg)."""
         return circular_mean([s[2] for s in self.samples]) / 4.0
 
+    def face(self):
+        """Centre of the face seen most often, and the heading the robot looked at it with."""
+        h = main_face(max(self.tags.values(), key=len))
+        return self.x - BOX_SIZE / 2 * math.cos(h), self.y - BOX_SIZE / 2 * math.sin(h), h
+
     @property
     def observations(self):
         return len(self.samples)
@@ -101,6 +108,7 @@ class TagMapper(Node):
         self.output_file = os.path.expanduser(p('output_file', '').value)
         self.target_ids = set(int(i) for i in p('target_ids', [1, 2, 3, 4, 5, 6, 7, 8, 9]).value)
         # not 10, 20, ...: the small tags nested inside 1, 2, ... (tags_custom48h12.yaml)
+        self.tags_on_walls = p('tags_on_walls', False).value   # any ID (no target_ids), one place each
         self.min_obs = int(p('min_observations', 3).value)
         self.frame_prefix = p('tag_frame_prefix', 'tagCustom48h12:').value
         # m added around everything on /map_nav, for a fork that sticks out of the robot's 0.10 m circle
@@ -135,7 +143,18 @@ class TagMapper(Node):
         now = self.get_clock().now()
         stamp = rclpy.time.Time.from_msg(msg.header.stamp)
         self.pending += [(stamp, msg.header.frame_id, int(d.id), now)
-                         for d in msg.detections if int(d.id) in self.target_ids]
+                         for d in msg.detections if (not self.nested(d, msg.detections) if self.tags_on_walls
+                                                     else int(d.id) in self.target_ids)]
+
+    @staticmethod
+    def nested(d, detections):
+        """The small tag in the middle of another one (its ID can be any number)."""
+        def holds(o):
+            u, v = [c.x for c in o.corners], [c.y for c in o.corners]
+            return min(u) < d.centre.x < max(u) and min(v) < d.centre.y < max(v)
+        def width(t):
+            return max(c.x for c in t.corners) - min(c.x for c in t.corners)
+        return any(o is not d and width(o) > 2 * width(d) and holds(o) for o in detections)
 
     def process_pending(self):
         now, keep = self.get_clock().now(), []
@@ -164,13 +183,23 @@ class TagMapper(Node):
             return                                             # not upright: bad pose
         nyaw = math.atan2(normal[1], normal[0])
         bx, by = t.x - BOX_SIZE / 2 * math.cos(nyaw), t.y - BOX_SIZE / 2 * math.sin(nyaw)
+        if self.tags_on_walls:
+            # Very close up only the nested tag fits in the image. It is 5 times smaller than
+            # assumed, so it is really 5 times closer: where a tag is known already.
+            nx, ny = c.x + (t.x - c.x) / 5, c.y + (t.y - c.y) / 5
+            if any(math.hypot(b.face()[0] - nx, b.face()[1] - ny) < 0.05 for b in self.boxes if tag_id not in b.tags):
+                return
         box = min(self.boxes, key=lambda b: math.hypot(b.x - bx, b.y - by), default=None)
         partner = tag_id + 1 if tag_id % 2 else tag_id - 1
         mate = next((b for b in self.boxes if (partner in b.tags or tag_id in b.tags) and
                      math.hypot(b.x - bx, b.y - by) < SAME_PAIR), None)
-        if mate is not None and (box is None or math.hypot(box.x - bx, box.y - by) > SAME_BOX):
+        if self.tags_on_walls:   # papers back to back, or side by side, are different tags
+            box = next((b for b in self.boxes if tag_id in b.tags), None)
+        elif mate is not None and (box is None or math.hypot(box.x - bx, box.y - by) > SAME_BOX):
             box = mate
         elif box is None or math.hypot(box.x - bx, box.y - by) > SAME_BOX:
+            box = None
+        if box is None:
             box = Box()
             self.boxes.append(box)
             self.get_logger().info(f'New tag box at ({bx:.2f}, {by:.2f}) from tag {tag_id}')
@@ -187,6 +216,17 @@ class TagMapper(Node):
     def confirmed(self):
         return [b for b in self.boxes if b.observations >= self.min_obs]
 
+    def on_wall(self, box):
+        """A paper on a wall, not a box: the map has a wall within 4 cm of the tag's face."""
+        m = self.last_map
+        x, y, h = box.face()
+        for d in np.arange(-0.04, 0.041, m.info.resolution / 2):
+            cx = int((x + d * math.cos(h) - m.info.origin.position.x) / m.info.resolution)
+            cy = int((y + d * math.sin(h) - m.info.origin.position.y) / m.info.resolution)
+            if 0 <= cx < m.info.width and 0 <= cy < m.info.height and m.data[cy * m.info.width + cx] >= 50:
+                return True
+        return False
+
     def publish_map(self):
         m = self.last_map
         if m is None:
@@ -199,6 +239,8 @@ class TagMapper(Node):
         # min_observations left the planner routing through one until just before contact (sim
         # arenas 3 and 6). A false box costs a detour; the survey file still needs min_observations.
         for b in self.boxes:
+            if self.tags_on_walls and self.on_wall(b):
+                continue
             # Cells whose centre is inside the box's square grown by a whole cell. The planner
             # measures clearance from cell centres, so the outermost marked centres must reach
             # the real edge; growing by half a cell left them up to 2.5 cm inside it, and a path
@@ -232,7 +274,8 @@ class TagMapper(Node):
             t.header.frame_id, t.ns, t.id, t.type = self.map_frame, 'ids', k, Marker.TEXT_VIEW_FACING
             t.pose.position.x, t.pose.position.y, t.pose.position.z = b.x, b.y, 0.3
             t.pose.orientation.w = 1.0
-            t.text, t.scale.z = 'tags ' + '/'.join(str(i) for i in sorted(b.tags)), 0.07
+            paper = self.tags_on_walls and self.last_map is not None and self.on_wall(b)
+            t.text, t.scale.z = ('paper ' if paper else 'tags ') + '/'.join(str(i) for i in sorted(b.tags)), 0.07
             t.color.r, t.color.g, t.color.a = 1.0, 0.6, 1.0
             arr.markers.append(t)
         self.marker_pub.publish(arr)
@@ -271,7 +314,8 @@ class TagMapper(Node):
         with open(path, encoding='utf-8') as f:
             tags = (yaml.safe_load(f) or {}).get('tags', [])
         for t in tags:
-            box = next((b for b in self.boxes if math.hypot(b.x - t['x'], b.y - t['y']) < SAME_BOX), None)
+            box = None if self.tags_on_walls else next(
+                (b for b in self.boxes if math.hypot(b.x - t['x'], b.y - t['y']) < SAME_BOX), None)
             if box is None:
                 box = Box()
                 self.boxes.append(box)

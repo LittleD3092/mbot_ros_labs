@@ -52,7 +52,7 @@ def generate_launch_description():
         DeclareLaunchArgument('map_topic', default_value='/map',
                               description='map for navigation_node and exploration_node'),
         DeclareLaunchArgument('keep_walls', default_value='0.0',
-                              description="slam_node: beams don't erase walls this close before their end, m (Event 3)"),
+                              description="slam_node: beams don't erase walls this close before their end, m"),
         DeclareLaunchArgument('look_first', default_value='',
                               description='exploring: look from here first, "x y deg, x y deg, ..." (map frame)'),
         DeclareLaunchArgument('return_after_sec', default_value='0.0',

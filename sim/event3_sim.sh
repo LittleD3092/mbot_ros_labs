@@ -20,7 +20,7 @@ if [ -n "$FRESH" ] || [ ! -f "$OUT/map.yaml" ] || ! cmp -s "$OUT/arena/boxes.yam
   LOOK=$(python3 -c "import yaml; print(yaml.safe_load(open('mbot_competition/config/competition.yaml'))['event3']['look_first'])")
   # As event3_explore.launch.py, with the rack off the robot: the fork catches posts and crates when it turns
   ros2 launch sim/explore_sim.launch.py map:="$OUT/arena/world.yaml" tags:="$OUT/arena/boxes.yaml" tags_out:="$OUT/tags.yaml" \
-    fork:=false boxes_per_pair:=2 keep_walls:=0.16 floor_first:=true look_first:="$LOOK" explore_time:=480.0 rviz:="$VIEW" rviz_config:="$OUT/arena/view.rviz" \
+    fork:=false tags_on_walls:=false boxes_per_pair:=2 keep_walls:=0.16 floor_first:=true look_first:="$LOOK" explore_time:=480.0 rviz:="$VIEW" rviz_config:="$OUT/arena/view.rviz" \
     > >(tee "$OUT/mapping.log") 2>&1 &
   L1=$!
   until grep -q 'Exploration complete' "$OUT/mapping.log" 2>/dev/null; do

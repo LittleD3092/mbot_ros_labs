@@ -7,7 +7,8 @@
 SIM_MAP ?= final_map
 SIM_FORK ?= false
 # Random layout no. for sim-e2l1, sim-e2l2, sim-e2l3 and sim-e3 (empty: the real or the picture's one)
-LAYOUT ?=
+# ARENA=7, the old name for Event 2, still works
+LAYOUT ?= $(ARENA)
 SIM_DOCKER := docker run -it --rm --net=host \
   -e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix --device /dev/dri \
   -e ROS_STATIC_PEERS= -e ROS_DOMAIN_ID=77 -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
@@ -33,18 +34,23 @@ sim-explore: sim-build
 # (slam, navigation, controller, exploration_node), with the fake MBot instead of the hardware,
 # tag boxes and the simulated camera. RViz shows the boxes (tag faces green while the camera
 # reads them) and the camera's view. Ctrl-C to stop.
-#   make sim-e2l1             the real Event 2 arena (sim/worlds/event2) with 4 boxes
-#   make sim-e2l1 LAYOUT=7     random layout 7 with 4 random boxes (sim/random_maze.py 7)
+#   make sim-e2l1               the real Event 2 arena (sim/worlds/event2) with 4 papers on the walls
+#   make sim-e2l1 LAYOUT=7      random layout 7 (sim/random_maze.py 7)
+#   make sim-e2l1 PAPERS=boxes  4 boxes with two IDs each (PAPERS=sides: with a tag on one side)
+PAPERS ?= walls
 sim-e2l1: sim-build
 	xhost +local: >/dev/null
 	$(SIM_DOCKER) --name $(CONTAINER) $(IMAGE) bash -c 'source install/setup.bash && \
+	  X=0.0 Y=0.0 TH=0.0 WORLD=sim/worlds/event2.yaml TAGS=sim/worlds/event2_boxes.yaml; \
 	  if [ -n "$(LAYOUT)" ]; then \
-	    read X Y TH <<< $$(python3 sim/random_maze.py $(LAYOUT) /tmp/arena | grep "^start:" | sed "s/[a-z:=]//g") && \
-	    ros2 launch sim/explore_sim.launch.py map:=/tmp/arena/world.yaml tags:=/tmp/arena/boxes.yaml \
-	      start_x:=$$X start_y:=$$Y start_theta:=$$TH; \
-	  else \
-	    ros2 launch sim/explore_sim.launch.py map:=sim/worlds/event2.yaml tags:=sim/worlds/event2_boxes.yaml; \
-	  fi'
+	    read X Y TH <<< $$(python3 sim/random_maze.py $(LAYOUT) /tmp/arena | grep "^start:" | sed "s/[a-z:=]//g"); \
+	    WORLD=/tmp/arena/world.yaml TAGS=/tmp/arena/boxes.yaml; \
+	  fi; \
+	  if [ "$(PAPERS)" != boxes ]; then \
+	    python3 sim/wall_papers.py $$WORLD $$TAGS $(PAPERS) $$X $$Y $(or $(LAYOUT),0) > /tmp/papers.yaml || exit 1; \
+	    TAGS=/tmp/papers.yaml; \
+	  fi; \
+	  ros2 launch sim/explore_sim.launch.py map:=$$WORLD tags:=$$TAGS start_x:=$$X start_y:=$$Y start_theta:=$$TH'
 
 # Event 2 Levels 2 and 3, the way they run on the robot: Level 1 explores and saves the map and
 # tag survey (sim_runs/event2/, or sim_runs/event2_layoutN/), then everything restarts with that
@@ -55,9 +61,11 @@ sim-e2l1: sim-build
 #   make sim-e2l3 START="1.39 0.01 0.34"  Level 3 from this pose (world frame; a spot where the
 #                                         lidar fits two places, so it turns to find a tag)
 #   make sim-e2l2 LAYOUT=7               random layout 7 instead
+#   make sim-e2l2 PAPERS=boxes          boxes with two IDs each instead of papers on the walls
+#                                       (PAPERS=sides: boxes with a tag on one side)
 sim-e2l2 sim-e2l3: sim-build
 	xhost +local: >/dev/null
-	$(SIM_DOCKER) -e FRESH=$(FRESH) -e START="$(START)" -e SEED=$(SEED) --name $(CONTAINER) $(IMAGE) \
+	$(SIM_DOCKER) -e FRESH=$(FRESH) -e PAPERS=$(PAPERS) -e START="$(START)" -e SEED=$(SEED) --name $(CONTAINER) $(IMAGE) \
 	  bash -c 'source install/setup.bash && sim/event2_sim.sh $(subst sim-e2l,,$@) $(LAYOUT)'
 
 # Event 3 with physics (MuJoCo), on the arena of the competition page's picture, the way it runs on the

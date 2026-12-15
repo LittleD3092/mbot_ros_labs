@@ -1,8 +1,9 @@
 from launch import LaunchDescription
-from launch.actions import RegisterEventHandler
+from launch.actions import DeclareLaunchArgument, RegisterEventHandler
 from launch.event_handlers import OnProcessStart
-from launch.substitutions import PathJoinSubstitution
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 
@@ -42,7 +43,9 @@ def generate_launch_description():
         package='apriltag_ros',
         executable='apriltag_node',
         name='apriltag_node',
-        parameters=[apriltag_config],
+        # Custom48h12 is measured across 6 of its 10 cells
+        parameters=[apriltag_config, {'size': ParameterValue(
+            PythonExpression(['0.6 * ', LaunchConfiguration('tag_width')]), value_type=float)}],
         remappings=[
             ('image_rect', '/image_rect'),
             ('camera_info', '/camera/camera_info'),
@@ -51,6 +54,8 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
+        DeclareLaunchArgument('tag_width', default_value='0.09',
+                              description='printed width of the whole tag pattern, m'),
         camera_node,
         RegisterEventHandler(
             OnProcessStart(

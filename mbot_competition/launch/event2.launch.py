@@ -56,6 +56,7 @@ def generate_launch_description():
     map_name = LaunchConfiguration('map_name')
     tag_positions_file = LaunchConfiguration('tag_positions_file')
     start_foxglove = LaunchConfiguration('start_foxglove')
+    tags_on_walls = {'tags_on_walls': ParameterValue(LaunchConfiguration('tags_on_walls'), value_type=bool)}
 
     is_explore = IfCondition(
         PythonExpression(["'", mode, "' == 'event2_explore'"])
@@ -152,7 +153,7 @@ def generate_launch_description():
             'output_file': PythonExpression(["'", map_name, "_tags.yaml' if '", mode, "' == 'event2_explore' else ''"]),
             'initial_file': PythonExpression(["'' if '", mode, "' == 'event2_explore' else '", EVENT2_TAGS, "'"]),
             'grow': ParameterValue(LaunchConfiguration('grow'), value_type=float),
-        }],
+        }, tags_on_walls],
     )
 
     mission = Node(
@@ -166,6 +167,7 @@ def generate_launch_description():
                 'mode': mode,
                 'tag_positions_file': tag_positions_file,
             },
+            tags_on_walls,
         ],
         # Level 1: mbot_nav's exploration_node explores and returns home by itself
         condition=is_patrol_or_recovery,
@@ -178,7 +180,7 @@ def generate_launch_description():
                         parameters=[{'floor_first': ParameterValue(LaunchConfiguration('floor_first'), value_type=bool),
                                      'boxes_per_pair': ParameterValue(LaunchConfiguration('boxes_per_pair'), value_type=int),
                                      'required_pairs': ParameterValue(LaunchConfiguration('required_pairs'),
-                                                                      value_type=int)}])
+                                                                      value_type=int)}, tags_on_walls])
 
     # Level 1: save the map once exploration_node reports it is back home. It has no completion
     # topic, so watch its log for the line it repeats from then on, and save only the first time.
@@ -255,6 +257,16 @@ def generate_launch_description():
             description='Level 1: head home this many seconds after the start (the 10 minute limit '
                         'covers the patrol too: ~30 s a tag plus the way back)',
         ),
+        DeclareLaunchArgument('keep_walls', default_value='0.16',
+                              description="slam_node: beams don't erase walls this close before their end, m"),
+        DeclareLaunchArgument(
+            'tags_on_walls',
+            default_value='true',
+            description='every ID is its own tag, seen from one side: papers on walls, or boxes with one '
+                        'side showing. false: boxes with two IDs (1/2, 3/4, ...), one stop per box',
+        ),
+        DeclareLaunchArgument('tag_width', default_value='0.09',
+                              description='printed width of the whole tag pattern, m'),
         DeclareLaunchArgument('record', default_value='true',
                               description='record the run to a bag in bag_dir'),
         DeclareLaunchArgument('bag_dir', default_value='~/mbot_ros_labs/mbot_rosbags'),

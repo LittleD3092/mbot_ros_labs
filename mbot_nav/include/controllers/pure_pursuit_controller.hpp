@@ -57,6 +57,7 @@ public:
     // Event 2's tag boxes). Without this the robot drove a 65 deg corner as an arc and hit an
     // unseen box just past it (sim arena 7). Off for Event 1's speed run.
     bool stop_at_corners = false;
+    double corner_passed = 0.05;  // m along the next segment: a corner the robot cut is behind it
 
 private:
     std::vector<geometry_msgs::msg::Pose2D> path_;  // waypoints not passed yet
