@@ -8,7 +8,7 @@ Competition-specific mission logic, navigation, and SLAM are maintained in `mbot
 
 Watch the complete demonstration of the MBot Competition Package:
 
-[MBot Competition Demo Playlist]([PASTE_PLAYLIST_URL](https://www.youtube.com/playlist?list=PLVaDC46q73qk))
+[MBot Competition Demo Playlist](https://www.youtube.com/playlist?list=PLVaDC46q73qk)
 
 ## Implemented Features
 
