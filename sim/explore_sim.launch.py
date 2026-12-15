@@ -30,6 +30,7 @@ from launch.actions import DeclareLaunchArgument, ExecuteProcess, TimerAction, O
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 SIM_DIR = os.path.dirname(os.path.abspath(__file__))
 WS_DIR = os.path.dirname(SIM_DIR)
@@ -55,14 +56,16 @@ def fake_robot(context):
 
 def generate_launch_description():
     tags = LaunchConfiguration('tags')
+    on_walls = {'tags_on_walls': ParameterValue(LaunchConfiguration('tags_on_walls'), value_type=bool)}
     has_tags = IfCondition(PythonExpression(["'", tags, "' != ''"]))
     nav_map = [('/map', PythonExpression(["'/map_nav' if '", tags, "' else '/map'"]))]
     # mbot_nav's path_planning.rviz plus the sim's tag boxes and camera view (/sim/boxes)
-    rviz_cfg = os.path.join(SIM_DIR, 'sim_tags.rviz')
+    rviz_cfg = LaunchConfiguration('rviz_config')
 
     stack = [
         Node(package='mbot_slam', executable='slam_node', name='slam_node', output='screen',
-             parameters=[{'max_turn_per_scan_for_mapping':
+             parameters=[{'keep_walls': ParameterValue(LaunchConfiguration('keep_walls'), value_type=float),
+                          'max_turn_per_scan_for_mapping':
                           LaunchConfiguration('slam_max_turn_per_scan')}]),
         Node(package='mbot_nav', executable='navigation_node', name='navigation_node',
              output='screen', parameters=[{'pose_source': 'tf'}], remappings=nav_map),
@@ -75,16 +78,23 @@ def generate_launch_description():
         actions=[Node(package='mbot_nav', executable='exploration_node',
                       name='exploration_node', output='screen', remappings=nav_map,
                       # with tags, as in event2.launch.py: home after 5 min
-                      parameters=[{'return_after_sec': PythonExpression(["300.0 if '", tags, "' else 0.0"])}])],
+                      parameters=[{'look_first': ParameterValue(LaunchConfiguration('look_first'), value_type=str),
+                                   'return_after_sec': PythonExpression([LaunchConfiguration('explore_time'), " if '", tags, "' else 0.0"])}])],
         condition=IfCondition(LaunchConfiguration('explore')),
     )
 
     tag_mapper = Node(package='mbot_competition', executable='tag_mapper', name='tag_mapper',
-                      output='screen', parameters=[{'output_file': LaunchConfiguration('tags_out')}],
+                      output='screen', parameters=[{'output_file': LaunchConfiguration('tags_out'),
+                                                   'grow': ParameterValue(LaunchConfiguration('grow'), value_type=float)},
+                                                  on_walls],
                       condition=has_tags)
 
     wall_checker = Node(package='mbot_competition', executable='wall_checker', name='wall_checker',
-                        output='screen', condition=has_tags)
+                        output='screen', condition=has_tags,
+                        parameters=[{'floor_first': ParameterValue(LaunchConfiguration('floor_first'), value_type=bool),
+                                     'boxes_per_pair': ParameterValue(LaunchConfiguration('boxes_per_pair'), value_type=int),
+                                     'required_pairs': ParameterValue(LaunchConfiguration('required_pairs'),
+                                                                      value_type=int)}, on_walls])
 
     rviz = Node(package='rviz2', executable='rviz2', name='rviz2', output='log',
                 arguments=['-d', rviz_cfg], condition=IfCondition(LaunchConfiguration('rviz')))
@@ -107,13 +117,25 @@ def generate_launch_description():
                               description="slam_node: don't map scans turning more than this [rad]"),
         DeclareLaunchArgument('tags', default_value='',
                               description='tag boxes YAML (sim/fake_camera.py): boxes, camera, /detections'),
+        DeclareLaunchArgument('keep_walls', default_value='0.16', description='as in event2.launch.py'),
+        DeclareLaunchArgument('tags_on_walls', default_value='true', description='as in event2.launch.py'),
         DeclareLaunchArgument('fork', default_value='false',
                               description='true = the robot also collides with the forklift'),
         DeclareLaunchArgument('tags_out', default_value='/tmp/sim_tags.yaml',
                               description='where tag_mapper saves the survey (Level 1)'),
+        DeclareLaunchArgument('grow', default_value='0.0', description='tag_mapper: extra room for the fork, m'),
+        DeclareLaunchArgument('look_first', default_value='',
+                              description='exploring: look from here first, "x y deg, x y deg, ..." (map frame)'),
+        DeclareLaunchArgument('floor_first', default_value='false',
+                              description='look for boxes on all the floor before along the walls (Event 3)'),
+        DeclareLaunchArgument('boxes_per_pair', default_value='1', description='boxes with the same IDs (Event 3: 2)'),
+        DeclareLaunchArgument('required_pairs', default_value='4',
+                              description='wall_checker: done after this many tag ID pairs'),
+        DeclareLaunchArgument('explore_time', default_value='300.0', description='with tags: head home after this, s'),
         DeclareLaunchArgument('explore', default_value='true'),
         DeclareLaunchArgument('explore_delay', default_value='3.0'),
         DeclareLaunchArgument('rviz', default_value='true'),
+        DeclareLaunchArgument('rviz_config', default_value=os.path.join(SIM_DIR, 'sim_tags.rviz')),
         OpaqueFunction(function=fake_robot),
         *stack,
         exploration,

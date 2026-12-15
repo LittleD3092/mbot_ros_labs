@@ -15,7 +15,9 @@
 
 #include <memory>
 #include <optional>
+#include <algorithm>
 #include <cmath>
+#include <sstream>
 
 class ExplorationNode : public rclcpp::Node
 {
@@ -40,6 +42,18 @@ public:
         // Head home this long after the start whatever is left to do (0: never). Event 2 has a
         // 10 minute limit for exploring and returning.
         return_after_sec_ = this->declare_parameter<double>("return_after_sec", 0.0);
+        // Places to look from before exploring: "x y deg, x y deg, ..." (map frame; Event 3: into each cell)
+        std::istringstream places(this->declare_parameter<std::string>("look_first", ""));
+        for (std::string place; std::getline(places, place, ',');) {
+            geometry_msgs::msg::Pose2D p;
+            double deg;
+            if (!(std::istringstream(place) >> p.x >> p.y >> deg)) {
+                RCLCPP_ERROR(this->get_logger(), "look_first: '%s' is not 'x y deg'", place.c_str());
+                continue;
+            }
+            p.theta = deg * M_PI / 180.0;
+            look_first_.push_back(p);
+        }
 
         // Timer to run frontier selection
         timer_ = this->create_wall_timer(
@@ -85,6 +99,10 @@ private:
 
     // Wall viewpoints (after the frontiers) and the time limit
     double return_after_sec_ = 0.0;
+    std::vector<geometry_msgs::msg::Pose2D> look_first_;       // still to do
+    bool looking_ = false;                                     // current_goal_ is look_first_[0]
+    std::optional<rclcpp::Time> look_start_;
+    static constexpr double kLookSec = 1.5, kLookGiveUpSec = 30.0;
     std::optional<rclcpp::Time> start_time_;
     bool frontiers_done_ = false;
     bool at_viewpoint_ = false;                    // current_goal_ is a wall viewpoint
@@ -97,22 +115,30 @@ private:
         return std::hypot(a.x - x, a.y - y);
     }
 
+    // Facing about the same way (wall_checker can publish one spot with several headings)
+    static bool sameHeading(double a, double b, double tolerance)
+    {
+        return std::abs(std::remainder(a - b, 2.0 * M_PI)) < tolerance;
+    }
+
     // Still a viewpoint wall_checker publishes? (it drops one once the camera has seen its walls)
     bool viewpointPending(const geometry_msgs::msg::Pose2D& g) const
     {
         if (!viewpoints_) return false;
         for (const auto& p : viewpoints_->poses) {
-            if (dist(g, p.position.x, p.position.y) < 0.05) return true;
+            if (dist(g, p.position.x, p.position.y) < 0.05 &&
+                sameHeading(g.theta, yawFromQuaternion(p.orientation), 0.1)) return true;
         }
         return false;
     }
 
-    // Nearest viewpoint not skipped and reachable
+    // Nearest viewpoint not skipped and reachable. Those with z > 0 only if there are no others.
     std::optional<geometry_msgs::msg::Pose2D> nextViewpoint(const geometry_msgs::msg::Pose2D& robot)
     {
         std::optional<geometry_msgs::msg::Pose2D> best;
         if (!viewpoints_) return best;
         double best_d = 1e9;
+        constexpr double kLater = 1e6;   // m, longer than any way
         // Nearest by driving distance (straight-line nearest can be behind a wall): one search
         const auto paths = frontier_explorer_.pathLengths(robot, dist_grid_);
         std::vector<double> tight;   // with the fallback clearance, if needed
@@ -123,7 +149,7 @@ private:
             v.y = p.position.y;
             v.theta = yawFromQuaternion(p.orientation);
             bool skip = false;
-            for (const auto& s : skipped_) skip = skip || dist(s, v.x, v.y) < 0.10;
+            for (const auto& s : skipped_) skip = skip || (dist(s, v.x, v.y) < 0.10 && sameHeading(s.theta, v.theta, 0.5));
             if (skip) continue;
             const int gx = static_cast<int>((v.x - dist_grid_.getOrigin().position.x) / res);
             const int gy = static_cast<int>((v.y - dist_grid_.getOrigin().position.y) / res);
@@ -141,11 +167,47 @@ private:
             // Unreachable now: not skipped for good (it was, and with the robot in a tight spot every
             // viewpoint was at once: home with 45 left and a box unseen, sim arena 1)
             if (d < 0.0) continue;
+            if (p.position.z > 0.0) d += kLater;
             if (d >= best_d) continue;
             best = v;
             best_d = d;
         }
         return best;
+    }
+
+    // The places to look from first, the first one reachable each time. True while driving to one or standing there.
+    // One not reachable yet (the map doesn't show the way) waits: exploring goes on until it is.
+    bool lookFirst(const geometry_msgs::msg::Pose2D& robot)
+    {
+        if (look_first_.empty()) return false;
+        if (looking_) {
+            const auto p = look_first_.front();
+            const double turn = std::remainder(robot.theta - p.theta, 2.0 * M_PI);
+            const bool there = dist(p, robot.x, robot.y) <= 0.08 && std::abs(turn) < 0.15;
+            if (there && !arrived_time_) arrived_time_ = this->now();
+            const bool seen = arrived_time_ && (this->now() - *arrived_time_).seconds() > kLookSec;
+            const bool blocked = !arrived_time_ && !frontier_explorer_.isGoalReachable(robot, p, dist_grid_);
+            if (!seen && !blocked && (this->now() - *look_start_).seconds() < kLookGiveUpSec) return true;
+            RCLCPP_INFO(this->get_logger(), "%s from (%.2f, %.2f).", seen ? "Looked" : "Gave up looking", p.x, p.y);
+            look_first_.erase(look_first_.begin());
+            looking_ = false;
+            arrived_time_.reset();
+            current_goal_.reset();
+            return lookFirst(robot);
+        }
+        const auto next = std::find_if(look_first_.begin(), look_first_.end(), [&](const auto& p) {
+            return frontier_explorer_.isGoalReachable(robot, p, dist_grid_); });
+        if (next == look_first_.end()) return false;
+        std::rotate(look_first_.begin(), next, next + 1);      // to the front, the others keep their order
+        const auto p = look_first_.front();
+        looking_ = true;
+        at_viewpoint_ = false;
+        arrived_time_.reset();
+        look_start_ = this->now();
+        current_goal_ = p;
+        RCLCPP_INFO(this->get_logger(), "Looking first from (%.2f, %.2f)", p.x, p.y);
+        publishGoal(p);
+        return true;
     }
 
     void returnHome(const char* why)
@@ -197,6 +259,8 @@ private:
             returnHome("Time limit reached.");
             return;
         }
+
+        if (!is_returning_ && lookFirst(robot_pose)) return;
 
         // A wall viewpoint is done once wall_checker drops it (the camera saw its walls).
         // Skip it if it can't be reached, or the camera still hasn't seen them a while after

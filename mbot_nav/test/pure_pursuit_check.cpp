@@ -55,6 +55,24 @@ int main() { setvbuf(stdout, nullptr, _IONBF, 0);
     // It ends where it starts (like Event 1's lap): it must still drive the lap.
     // 3.0 cm off at the corners is the committed (Event 1) controller's own figure.
     assert(std::hypot(x, y) < 0.02 && worst < 0.031 && farthest > 1.3);
+    // 2a) Event 1 at 0.3 m/s (bag 2026-12-15 04:27): corner (1.22, 0) cut by 1 mm, so never "passed".
+    // It stalled 15 cm further on, turning back; it must drive straight on
+    {
+        PurePursuitController e;
+        e.linear_speed = 0.3;
+        e.angular_speed_limit = 1.2;
+        e.setPlan({P(1.22, 0), P(1.83, 0), P(1.83, 1.22)}, 1.22, 0.61);
+        double x = 1.219, y = 0.001, th = -0.07, slowest = 1e9;
+        while (x < 1.6) {
+            auto cmd = e.computeVelocityCommands(x, y, th);
+            slowest = std::min(slowest, cmd.linear.x);
+            assert(slowest > 0.2);
+            y = 0.001;                                  // stays the millimetre short, as the robot did
+            x += cmd.linear.x * std::cos(th) * 0.05;
+            th += cmd.angular.z * 0.05;
+        }
+        std::printf("corner cut by 1 mm: slowest %.2f m/s after it\n", slowest);
+    }
     // 2b) a heading goal at the robot's position (360-degree inspection): one-way turn, no driving
     {
         PurePursuitController t;

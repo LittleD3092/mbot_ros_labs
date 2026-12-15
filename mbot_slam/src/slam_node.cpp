@@ -34,6 +34,11 @@ public:
         // See kMaxTurnPerScanForMapping. A parameter so it can be compared without rebuilding.
         max_turn_per_scan_for_mapping_ = declare_parameter<double>(
             "max_turn_per_scan_for_mapping", kMaxTurnPerScanForMapping);
+        // The arena's walls are 4 mm thick and seen from both sides. With the map a few cm off, beams
+        // ending on the second side passed through the wall drawn from the first one and erased it:
+        // holes of up to 38 cm, and paths through them (sim, Event 3). A beam doesn't clear walls
+        // this close before its end [m]. 0: off.
+        keep_walls_ = declare_parameter<double>("keep_walls", 0.0);
 
         // Particle filter
         particle_filter_ = std::make_unique<ParticleFilter>();
@@ -95,6 +100,7 @@ private:
     // the turn was drawn into the map. In the sim (same recorded runs replayed), 0.03 cut
     // SLAM's worst position error from ~11.5 to ~9 cm and still mapped 100% of final_map.
     double max_turn_per_scan_for_mapping_ = kMaxTurnPerScanForMapping;
+    double keep_walls_ = 0.0;
 
     // Scan callback
 
@@ -197,7 +203,13 @@ private:
                 ray.origin.x, ray.origin.y, ray.theta + M_PI, range, grid_); // + pi for backward mounted lidar
 
             if (!ray_cells.empty()) {
+                const auto [last_x, last_y] = ray_cells.back();
+                const double keep = beyond_cap ? 0.0 : keep_walls_ / grid_.getResolution();   // cells
                 for (size_t j = 0; j + 1 < ray_cells.size(); ++j) {
+                    if (keep > 0.0 && grid_.isWall(ray_cells[j].first, ray_cells[j].second) &&
+                        std::hypot(ray_cells[j].first - last_x, ray_cells[j].second - last_y) <= keep) {
+                        continue;
+                    }
                     grid_.markCellFree(ray_cells[j].first, ray_cells[j].second);
                 }
                 if (beyond_cap) continue;

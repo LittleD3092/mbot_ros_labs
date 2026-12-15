@@ -6,6 +6,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       zsh git curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+# Physics simulation for Event 3 (sim/physics_mbot.py). --no-deps: keep ROS's own numpy.
+RUN apt-get update && apt-get install -y --no-install-recommends python3-pip python3-opencv ros-jazzy-apriltag \
+    && pip3 install --break-system-packages --no-cache-dir --no-deps \
+         mujoco==3.3.7 glfw==2.10.0 absl-py etils importlib-resources zipp PyOpenGL typing_extensions \
+    && rm -rf /var/lib/apt/lists/*
+
 # Installed system-wide: the container runs as your host user with HOME=/tmp.
 RUN git clone --depth 1 https://github.com/ohmyzsh/ohmyzsh.git /opt/oh-my-zsh \
  && git clone --depth 1 https://github.com/zsh-users/zsh-autosuggestions \

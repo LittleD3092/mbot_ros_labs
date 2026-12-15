@@ -41,59 +41,33 @@ python3 servo_jog.py [servo_id]      # default ID 1
 | `w` / `s` | +10 / -10 counts (~1°) |
 | `W` / `S` | +50 / -50 counts (~4°) |
 | `+` / `-` | +200 / -200 counts (~18°) |
-| `u` / `d` | go to `UP` / `DOWN` in one move (full push, like a real lift) |
-| `c` | go to 2048, the middle of the range |
+| `b` | the fork is all the way down now: count heights from here |
+| `u` / `d` | after `b`: go to the full lift (135 mm) / the bottom in one move |
 | `e` | show the servo's error status (`32` = overload) |
 | `q` | quit (torque off) |
 
-Positions are 0-4095 for one turn, about 11.4 counts per degree. `UP` and `DOWN` are set at
-the top of the script. It runs the servo slowly (speed 50) while testing.
+4096 counts are one turn (about 11.4 a degree). The script uses the servo's extended position
+mode, where the count simply goes on past a turn, so the fork can be attached at any servo
+position. It runs the servo slowly (speed 50) while testing.
 
-## Mounting: keep the travel away from 0/4095
+## Pick up and stack, without the mission
 
-**Mount the fork so that its whole travel, top to bottom, stays inside 0-4095 and never
-crosses from 4095 to 0.** In position mode the servo can't cross that point: told to go
-from one side of it to the other, it turns the long way round, through the mechanism.
+`python3 stack_crate.py 5 7` picks up the crate showing tag 5, stacks it on the one showing tag 7 and
+backs off. It starts the lidar, the camera and the fork controller itself if they aren't running, and
+waits for Enter before each part. The workspace has to be sourced.
 
-The position at which the fork is attached decides this, so check it every time the fork
-is put back on:
+## After putting the rack back on
 
-1. With the fork **off**, run `servo_jog.py` and set the servo to the mounting position
-   (`c` for 2048, then `+`/`-`), then `q`. Choose it so the travel is centred on 2048: for
-   the current fork, which travels ~3170 counts and is attached at its top, about **3600**.
-2. Attach the fork without turning the shaft.
-3. Press `f` and sweep the fork slowly from top to bottom by hand, pressing `p` every
-   ~20°. The numbers must change **smoothly in one direction**. A jump from ~4000 to ~100
-   (or back) means the travel crosses 0/4095: take the fork off and mount it again.
-4. Note the top and bottom, and set `UP` / `DOWN` in the script ~20 counts inside them.
-5. Make sure the horn is seated firmly and its screw is tight: reading the top a few times,
-   across runs, should give the same number within ~±20. If it drifts, the fork is
-   slipping on the shaft and the saved positions stop matching it.
+Nothing to write down or calibrate: heights are counted from the bottom.
 
-## Current values (mount of 2026-12-10)
+1. Run `servo_jog.py`, press `f`, push the fork all the way down by hand, press `b`.
+2. `u` lifts it to 135 mm, `d` brings it down. Once, measure the real height after `u`. If it's not
+   135 mm, change `COUNTS_PER_MM` to its value x 135 / measured (Event 3's `forklift.yaml` has the
+   same number). If the fork tries to go down, make it negative.
+3. If the servo strains, skips or stops before that, press `f`: check the rack's teeth, not the script.
 
-| | Position |
-|---|---|
-| Top (measured) | 3601 |
-| Bottom, pick-up height (measured) | 434 |
-| `UP` / `DOWN` (in the script) | 3580 / 440 |
-| Direction | lift = larger number |
+For Event 3 the fork must be all the way down when `event3.launch.py` starts.
 
-Remeasure after any re-mount.
+## The old fork (v4_3, mount of 2026-12-10)
 
-## Known issues
-
-- **The lift stalls (rack v4_3 / guide rail v4_3).** A full lift (`u`) from the bottom stopped
-  at ~1020 (about 53° of the pinion's 278° travel) with an overload error. With a rack and
-  pinion the load on the servo is about the same along the whole travel, so a stall at one
-  point suggests friction or binding there (the rack catching in the guide rail). Rack and
-  guide rail v5 are meant to fix it. Small steps stall sooner, because the servo pushes in
-  proportion to how far it is from its goal.
-- **Overload error** (`Hardware error occurred`, status `32`): the servo turns its torque
-  off and ignores commands. Clear it with `python3 ~/mbot_servo_lib/tests/reboot.py` (ID in
-  the file) or by unplugging its power; let it cool before trying again. Hold the fork:
-  it can drop when torque goes off.
-- **Torque on before the goal.** A goal written while torque is off was ignored: turning
-  torque on reset it to the present position. `servo_jog.py` turns torque on first.
-- **Positions with torque off count whole turns** (e.g. -1192 for 2904). `servo_jog.py`
-  reads them modulo 4096.
+Travelled about 96 mm in 3140 counts (32.7 counts/mm), top 3601, bottom 434, lift = larger number.

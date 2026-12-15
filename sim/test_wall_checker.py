@@ -12,6 +12,7 @@ import numpy as np
 import rclpy
 from geometry_msgs.msg import TransformStamped
 from nav_msgs.msg import OccupancyGrid
+from visualization_msgs.msg import Marker, MarkerArray
 
 from mbot_competition import wall_checker as wc
 
@@ -60,6 +61,12 @@ def main():
     assert seen[:, 5].sum() == 0, 'the wall behind must not be checked'
     rows = np.nonzero(seen[:, 44])[0]
     assert all(abs(math.atan2((r + 0.5) * RES - 0.75, xs(44) - 1.6)) <= wc.HALF_FOV + 0.05 for r in rows)
+
+    # Real arena: a crate 0.21 m away, 20 deg off the middle, has its tag cut off; 0.5 m away it doesn't
+    view = lambda d, off: bool(node.in_view(0.0, 0.0, 0.0, d * math.cos(math.radians(off)), d * math.sin(math.radians(off))))
+    node.floor_first = True
+    assert not view(0.21, 0) and view(0.28, 10) and not view(0.28, 22) and view(0.5, 20) and not view(0.5, 26)
+    node.floor_first = False
 
     node.publish_viewpoints()
     vps = [v[:3] for v in node.vps]
@@ -114,6 +121,102 @@ def main():
     node.seen[:] = False
     node.publish_viewpoints()
     assert node.tags_found and not node.vps, 'all 4 pairs: no viewpoints'
+    # Event 3: both crates of every pair, in two places; one crate mapped twice isn't two
+    def crates(*places):
+        out = MarkerArray()
+        for ids, x in places:
+            out.markers.append(Marker(ns='ids', text=f'tags {ids}'))
+            out.markers[-1].pose.position.x = x
+        return out
+    node.tags_found, node.required_pairs, node.boxes_per_pair = False, 2, 2
+    node.on_tag_boxes(crates(('1/2', 0.0), ('3/4', 0.1), ('1', 1.0), ('3/4', 0.4)))
+    assert not node.tags_found, '3/4 mapped twice, 0.3 m apart, is one crate'
+    node.on_tag_boxes(crates(('1/2', 0.0), ('3/4', 0.1), ('1', 1.0), ('4', 1.1)))
+    assert node.tags_found, 'both crates of both pairs found'
+    # floor_first: the floor's viewpoints, and the walls' marked as for later
+    node.tags_found, node.floor_first = False, True
+    node.on_map(room())
+    node.seen[:], node.vps, sent = False, [], []
+    node.vp_pub.publish = sent.append
+    node.publish_viewpoints()
+    assert node.floor_vps and all(node.floor_mask[v[3], v[4]].all() for v in node.floor_vps), node.floor_vps
+    assert node.vps and all(node.walls()[v[3], v[4]].all() for v in node.vps), node.vps
+    assert [p.position.z > 0 for p in sent[0].poses] == [False] * len(node.floor_vps) + [True] * len(node.vps)
+    # floor_first: a box hides what is behind it, also what counted as seen before it was found
+    node.tags_found, node.found, node.boxes = False, [], []
+    node.on_map(room())
+    node.seen[:], node.cam = True, (0.6, 0.75)
+    box = Marker(ns='box')
+    box.pose.position.x, box.pose.position.y, box.pose.orientation.w = 1.2, 0.75, 1.0
+    node.on_tag_boxes(MarkerArray(markers=[box]))
+    node.on_map(room())
+    behind, beside = node.to_rc(1.5, 0.75), node.to_rc(1.2, 1.1)
+    assert not node.seen[behind] and node.seen[beside], 'hidden behind the box, seen beside it'
+    node.on_map(room())
+    node.seen[behind] = True
+    node.on_map(room())
+    assert node.seen[behind], 'a known box takes nothing back'
+
+    # tags_on_walls: a paper shows on one side of a wall, and can't be read at a steep angle
+    node.tags_on_walls, node.tags_found = True, False
+    node.floor_first, node.boxes_per_pair, node.found, node.boxes = False, 1, [], []     # Event 2 again
+    node.vps, node.floor_vps = [], []
+
+    def look():
+        for _ in range(wc.LOOKS):
+            node.look()
+    b = boxes('1', '2', '3')
+    for m in b.markers[:2]:
+        m.text = m.text.replace('tags', 'paper')
+    node.required_pairs = 3
+    node.on_tag_boxes(b)
+    assert node.tags_found, 'two papers back to back and a box: three tags'
+    node.tags_found = False
+    node.on_tag_boxes(boxes('1', '2', '3'))
+    assert not node.tags_found, 'three IDs on one box: one'
+    m = room()
+    g = np.array(m.data, dtype=np.int8).reshape(30, 50)
+    g[5:25, 25] = 100                               # a thin wall in the middle, x = 1.25..1.30
+    m.data = g.ravel().tolist()
+    node.on_map(m)
+    node.seen[:] = False
+    camera_at(node, 0.8, 0.75, 0.0)                 # in the left half, facing it
+    look()
+    u = node.unchecked()
+    assert not u[14, 24] and u[14, 26], 'the side looked at is checked, the other side is not'
+    camera_at(node, 1.6, 0.45, 0.0)                 # along the bottom wall: too slanted to read
+    look()
+    assert node.unchecked()[6, 36:41].all() and not node.unchecked()[9, 43]
+    node.publish_viewpoints()
+    assert any(x > 1.3 and abs(math.cos(h) + 1) < 0.3 for x, _, h in [v[:3] for v in node.vps]), 'look at the other side'
+    for _ in range(5):                              # looking where spots() says checks nearly everything
+        for x, y, h in [v[:3] for v in node.vps]:
+            camera_at(node, x, y, h)
+            look()
+        node.publish_viewpoints()
+    assert node.unchecked().sum() < 0.1 * node.targets().sum()
+    # The same with the map turned 36 deg against the walls (sim arena 9 missed two papers)
+    yy, xx = np.mgrid[0:200, 0:200] * 0.02 + 0.01
+    th = math.radians(36)
+    u = math.cos(th) * (xx - 2) + math.sin(th) * (yy - 2)          # along the wall
+    v = -math.sin(th) * (xx - 2) + math.cos(th) * (yy - 2)         # across it
+    g = np.where((v > 0.30) & (v < 0.34), 100, np.where((np.abs(u) < 1.5) & (v > -0.5) & (v < 0.3), 0, -1))
+    m = OccupancyGrid()
+    m.info.resolution, m.info.width, m.info.height = 0.02, 200, 200
+    m.info.origin.orientation.w = 1.0
+    m.data = g.astype(np.int8).ravel().tolist()
+    node.seen = None
+    node.on_map(m)
+    wall = np.any(node.wall_side, axis=0) & (np.abs(u) < 0.8)
+    got = np.degrees(np.arctan2(node.wall_dir[1][wall], node.wall_dir[0][wall]))
+    assert np.abs(got - 126).max() < 8, 'straight at the wall: 36 + 90 deg'
+    for slant, seen in ((70, False), (0, True)):                    # 0.3 m from the wall, at u = 0
+        node.seen[:] = False
+        a = th + math.radians(90 - slant)
+        camera_at(node, 2.0, 2.0, a)
+        look()
+        hit = node.seen & (np.abs(u - 0.3 * math.tan(math.radians(slant))) < 0.04) & wall
+        assert hit.any() == seen, 'slanted %d deg' % slant
     print('wall_checker self-check OK')
     node.destroy_node()
     rclpy.shutdown()

@@ -141,8 +141,10 @@ bool AStarPlanner::planPath(const ObstacleDistanceGrid& dist_grid,
             for (size_t i = 0; i < waypoints_idx.size(); ++i) {
                 const auto& [x, y] = waypoints_idx[i];
                 geometry_msgs::msg::Pose2D pose;
-                pose.x = x * res + origin_x;
-                pose.y = y * res + origin_y;
+                // The cell's centre: its corner was read back as the next cell half of the time (rounding),
+                // up to 2 cm closer to a wall than checked here, and navigation_node replanned forever
+                pose.x = (x + 0.5f) * res + origin_x;
+                pose.y = (y + 0.5f) * res + origin_y;
                 if (i + 1 < waypoints_idx.size()) {
                     const auto& next = waypoints_idx[i + 1];
                     pose.theta = std::atan2(next.second - y, next.first - x);

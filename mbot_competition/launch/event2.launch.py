@@ -20,6 +20,7 @@ from launch.substitutions import (
     PythonExpression,
 )
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 
@@ -55,6 +56,7 @@ def generate_launch_description():
     map_name = LaunchConfiguration('map_name')
     tag_positions_file = LaunchConfiguration('tag_positions_file')
     start_foxglove = LaunchConfiguration('start_foxglove')
+    tags_on_walls = {'tags_on_walls': ParameterValue(LaunchConfiguration('tags_on_walls'), value_type=bool)}
 
     is_explore = IfCondition(
         PythonExpression(["'", mode, "' == 'event2_explore'"])
@@ -88,6 +90,8 @@ def generate_launch_description():
         launch_arguments={'map_topic': '/map_nav',   # SLAM's map plus the tag boxes
                           # head home after explore_time whatever is left: the 10 minutes
                           # cover the patrol too
+                          'look_first': LaunchConfiguration('look_first'),
+                          'keep_walls': LaunchConfiguration('keep_walls'),
                           'return_after_sec': LaunchConfiguration('explore_time'),
                           'use_wall_map': 'true', 'stop_at_corners': 'true'}.items(),
         condition=is_explore,
@@ -146,9 +150,10 @@ def generate_launch_description():
         name='tag_mapper',
         output='screen',
         parameters=[{
-            'output_file': PythonExpression(["'", EVENT2_TAGS, "' if '", mode, "' == 'event2_explore' else ''"]),
+            'output_file': PythonExpression(["'", map_name, "_tags.yaml' if '", mode, "' == 'event2_explore' else ''"]),
             'initial_file': PythonExpression(["'' if '", mode, "' == 'event2_explore' else '", EVENT2_TAGS, "'"]),
-        }],
+            'grow': ParameterValue(LaunchConfiguration('grow'), value_type=float),
+        }, tags_on_walls],
     )
 
     mission = Node(
@@ -162,6 +167,7 @@ def generate_launch_description():
                 'mode': mode,
                 'tag_positions_file': tag_positions_file,
             },
+            tags_on_walls,
         ],
         # Level 1: mbot_nav's exploration_node explores and returns home by itself
         condition=is_patrol_or_recovery,
@@ -170,13 +176,18 @@ def generate_launch_description():
     # Level 1: which walls the camera has looked at; exploration_node visits viewpoints for the
     # rest before going home, so tag boxes beside the path are not missed
     wall_checker = Node(package='mbot_competition', executable='wall_checker', name='wall_checker',
-                        output='screen', condition=is_explore)
+                        output='screen', condition=is_explore,
+                        parameters=[{'floor_first': ParameterValue(LaunchConfiguration('floor_first'), value_type=bool),
+                                     'boxes_per_pair': ParameterValue(LaunchConfiguration('boxes_per_pair'), value_type=int),
+                                     'required_pairs': ParameterValue(LaunchConfiguration('required_pairs'),
+                                                                      value_type=int)}, tags_on_walls])
 
     # Level 1: save the map once exploration_node reports it is back home. It has no completion
     # topic, so watch its log for the line it repeats from then on, and save only the first time.
     map_saver = ExecuteProcess(
-        cmd=['ros2', 'run', 'nav2_map_server', 'map_saver_cli', '-f', EVENT2_MAP,
-             '--free', '0.196'],  # default 0.25 loads unknown space (205) as free
+        cmd=['ros2', 'run', 'nav2_map_server', 'map_saver_cli', '-f', map_name,
+             '--free', '0.196',  # default 0.25 loads unknown space (205) as free
+             '--ros-args', '-p', 'save_map_timeout:=20.0'],  # the default 2 s is too short on a busy computer
         output='screen',
     )
     map_saved = []
@@ -185,7 +196,7 @@ def generate_launch_description():
         if map_saved or b'Exploration complete' not in event.text:
             return None
         map_saved.append(True)
-        return [LogInfo(msg=f'Exploration complete: saving the map to {EVENT2_MAP}'), map_saver]
+        return [LogInfo(msg=['Exploration complete: saving the map to ', map_name]), map_saver]
 
     save_map_when_explored = RegisterEventHandler(
         OnProcessIO(on_stdout=save_map_once, on_stderr=save_map_once),
@@ -221,6 +232,18 @@ def generate_launch_description():
             default_value=EVENT2_MAP,
             description='Map without .yaml: a path, or a name in mbot_nav/maps (default: Level 1\'s map)',
         ),
+        DeclareLaunchArgument('grow', default_value='0.0',
+                              description='extra room (m) the planner keeps, e.g. 0.04 with the fork on'),
+        DeclareLaunchArgument('look_first', default_value='',
+                              description='exploring: look from here first, "x y deg, x y deg, ..." (map frame)'),
+        DeclareLaunchArgument('floor_first', default_value='false',
+                              description='look for boxes on all the floor before along the walls (Event 3)'),
+        DeclareLaunchArgument('boxes_per_pair', default_value='1', description='boxes with the same IDs (Event 3: 2)'),
+        DeclareLaunchArgument(
+            'required_pairs',
+            default_value='4',
+            description='Level 1 stops looking for boxes after this many tag ID pairs',
+        ),
         DeclareLaunchArgument(
             'tag_positions_file',
             default_value=EVENT2_TAGS,
@@ -232,6 +255,16 @@ def generate_launch_description():
             description='Level 1: head home this many seconds after the start (the 10 minute limit '
                         'covers the patrol too: ~30 s a tag plus the way back)',
         ),
+        DeclareLaunchArgument('keep_walls', default_value='0.16',
+                              description="slam_node: beams don't erase walls this close before their end, m"),
+        DeclareLaunchArgument(
+            'tags_on_walls',
+            default_value='true',
+            description='every ID is its own tag, seen from one side: papers on walls, or boxes with one '
+                        'side showing. false: boxes with two IDs (1/2, 3/4, ...), one stop per box',
+        ),
+        DeclareLaunchArgument('tag_width', default_value='0.09',
+                              description='printed width of the whole tag pattern, m'),
         DeclareLaunchArgument('record', default_value='true',
                               description='record the run to a bag in bag_dir'),
         DeclareLaunchArgument('bag_dir', default_value='~/mbot_ros_labs/mbot_rosbags'),
