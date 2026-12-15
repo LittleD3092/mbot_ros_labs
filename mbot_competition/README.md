@@ -131,7 +131,7 @@ passes ~0.43 m from them.
 
 ```bash
 ros2 launch mbot_competition event1.launch.py record:=false                     # accuracy run (saves the map)
-ros2 launch mbot_competition event1.launch.py mode:=event1_speed record:=false  # speed run (0.4 m/s, 1.6 rad/s)
+ros2 launch mbot_competition event1.launch.py mode:=event1_speed record:=false  # speed run (0.3 m/s, 1.2 rad/s)
 ros2 launch mbot_competition event1.launch.py start_foxglove:=false  # without Foxglove
 ```
 
@@ -144,11 +144,11 @@ The speed run only raises the controller's top speed (`speed_linear`) and turn r
 | Speed run | Lap time | End |
 |---|---|---|
 | 0.2 m/s, 0.79 rad/s (accuracy speeds) | 52.7 s | |
-| 0.3 m/s, 1.2 rad/s | 40.4 s | |
-| 0.4 m/s, 1.6 rad/s (default) | 37 s | 3–5 cm, weaves (S shape) on the straights |
+| 0.3 m/s, 1.2 rad/s (default) | 40.4 s | 0.5 cm, ~1 cm past the corners (2026-12-15) |
+| 0.4 m/s, 1.6 rad/s | 36–37 s | 3–5 cm, weaves (S shape) on the straights, ~7 cm past the corners: nearly hit a wall |
 
 At 0.4 the robot overshoots corners and weaves: it reacts to a turn command ~0.1 s late, and
-SLAM's pose is a little older still. If 0.4 proves unreliable, fall back to 0.3 / 1.2.
+SLAM's pose is a little older still.
 
 The mission starts 8 s after launch, after the start pose is captured. Keep the robot still
 until it moves. It logs `Event 1 route done: N s after it left the start` (close to how the
