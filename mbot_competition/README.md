@@ -4,6 +4,12 @@ This package provides autonomous mission functionality for the MBot competition 
 
 Competition-specific mission logic, navigation, and SLAM are maintained in `mbot_ros_labs`. Hardware drivers and robot description packages are reused from `mbot_ws`.
 
+## Demo Videos
+
+Watch the complete demonstration of the MBot Competition Package:
+
+[MBot Competition Demo Playlist]([PASTE_PLAYLIST_URL](https://www.youtube.com/playlist?list=PLVaDC46q73qk))
+
 ## Implemented Features
 
 - **Event 1:** Accuracy and speed route runner.
