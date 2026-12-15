@@ -59,13 +59,7 @@ class ForkliftController(Node):
             self.port = port
             self.servo = Servo(int(self.get_parameter('servo_id').value),
                                port, GPIOPacketHandler())
-            self.servo.disable_torque()
-            self.servo.set_control_mode('extended_position')     # the full lift is more than a turn
-            # Without an answer, get_position returns 0: never take that for the bottom
-            reads = [self.servo.get_position() for _ in range(3)]
-            if 0 in reads or max(reads) - min(reads) > 10:
-                raise RuntimeError(f'No steady position from the forklift servo: {reads}. Check its power, wires and ID')
-            self.bottom = reads[-1]
+            self.bottom = self._find_bottom()
             self.servo.set_pos_ctl_speed(int(self.get_parameter('speed').value))
             self.servo.enable_torque()
             self.get_logger().warn(f'Forklift ready. Its position now ({self.bottom}) is taken as the BOTTOM: '
@@ -73,6 +67,21 @@ class ForkliftController(Node):
         except Exception as e:
             self.get_logger().error(f'Forklift initialization failed: {e}')
             raise
+
+    def _find_bottom(self, patience=30.0):
+        """The servo's position now. While a whole launch file starts, answers get lost: keep asking."""
+        deadline = time.monotonic() + patience
+        while True:
+            self.servo.disable_torque()
+            self.servo.set_control_mode('extended_position')     # the full lift is more than a turn
+            # Without an answer, get_position returns 0: never take that for the bottom
+            reads = [self.servo.get_position() for _ in range(3)]
+            if 0 not in reads and max(reads) - min(reads) <= 10:
+                return reads[-1]
+            if time.monotonic() > deadline:
+                raise RuntimeError(f'No steady position from the forklift servo: {reads}. Check its power, wires and ID')
+            self.get_logger().warn(f'No steady position from the forklift servo yet: {reads}. Asking again')
+            time.sleep(1.0)
 
     def _move(self, height):
         if self.servo is None:

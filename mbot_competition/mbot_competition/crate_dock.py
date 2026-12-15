@@ -240,7 +240,7 @@ class CrateDock:
 
     def fork(self, service, timeout=15.0):
         client = self.node.create_client(Trigger, service)
-        if not client.wait_for_service(timeout_sec=5.0):
+        if not client.wait_for_service(timeout_sec=35.0):     # at launch it may still be asking its servo
             self.node.get_logger().error(f'No {service}: is forklift_controller running?')
             return False
         call = client.call_async(Trigger.Request())
