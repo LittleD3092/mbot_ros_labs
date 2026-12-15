@@ -38,6 +38,12 @@ void OccupancyGrid::markCellFree(int x, int y)
     }
 }
 
+bool OccupancyGrid::isWall(int x, int y) const
+{
+    const int idx = gridToIndex(x, y);
+    return idx >= 0 && log_odds_[idx] > 0.62f;   // unknown (NaN): false
+}
+
 std::vector<int8_t> OccupancyGrid::getOccupancyGrid() const
 {
     std::vector<int8_t> result;

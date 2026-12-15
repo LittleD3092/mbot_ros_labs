@@ -1,0 +1,16 @@
+# forklift_controller (Event 3). Heights in mm above the bottom. The bottom is wherever the fork is
+# when the node starts, so nothing to recalibrate after taking the rack off, but:
+# THE FORK MUST BE ALL THE WAY DOWN when you launch.
+# Once, with nothing on the fork: set enable_hardware, call /forklift/lift and measure how far it
+# went up. Not 95 mm? counts_per_mm = old value x 95 / measured. It went down? Make it negative.
+mbot_forklift_controller:
+  ros__parameters:
+    enable_hardware: true
+    counts_per_mm: -41.3       # 4096 / (18 gear teeth x 5.51 mm, the spacing of rack v7_3); measured 2026-12-14
+    travel_mm: 140.0           # stops at 141.8 by hand, the rack half out of its rail. Prongs' upper side: 8 mm from the ground when down
+    speed: 75                  # ~28 mm/s with pinion v7. 0 is full speed
+    position_tolerance: 90     # counts, ~2 mm: a crate holds the fork a little low
+    lower_mm: 3.5              # at 0 the prongs scrape the pallet's bottom panel
+    lift_mm: 95.0              # carrying, place: touch. The camera sees a tag under the crate
+    raise_mm: 139.0            # carrying, place: stack. The crate leans: 5 mm above another one at its far edge, 13 at the near one
+    release_mm: 124.5          # set down on a crate: the fork loose in its slots

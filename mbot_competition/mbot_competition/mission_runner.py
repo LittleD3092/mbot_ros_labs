@@ -20,6 +20,8 @@ from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformListener, TransformException
 from apriltag_msgs.msg import AprilTagDetectionArray
 
+from mbot_competition.warehouse import Warehouse
+
 
 TAG_FRAME_PREFIX = 'tagCustom48h12:'   # apriltag_ros: camera -> tagCustom48h12:<id> (as in tag_mapper)
 
@@ -48,6 +50,7 @@ class CompetitionMission(Node):
         self.declare_parameter('config', '')
         self.declare_parameter('tag_positions_file', '')
         self.mode = self.get_parameter('mode').value
+        self.tags_on_walls = self.declare_parameter('tags_on_walls', False).value   # as in tag_mapper
         cfg_path = self.get_parameter('config').value
         if not cfg_path or not os.path.isfile(cfg_path):
             raise RuntimeError(f'Config file not found: {cfg_path}')
@@ -66,7 +69,9 @@ class CompetitionMission(Node):
         self.goal_pub = self.create_publisher(PoseStamped, self.goal_topic, 10)
         # Goal reached: within these of the goal (exploration_node uses 0.15 m too)
         self.goal_tolerance = float(self.mission.get('goal_tolerance_m', 0.15))
-        self.yaw_tolerance = float(self.mission.get('goal_yaw_tolerance_rad', 0.2))
+        # controller_node turns to within 0.05 rad. 0.2 here ended every goal ~11 deg short, so the
+        # 360 at a tag started off target
+        self.yaw_tolerance = float(self.mission.get('goal_yaw_tolerance_rad', 0.1))
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.cmd_pub = self.create_publisher(Twist, self.cmd_vel_topic, 10)
@@ -244,7 +249,7 @@ class CompetitionMission(Node):
         else:
             self.get_logger().warn('Could not calculate final pose error')
 
-    def _load_tag_positions(self):
+    def _load_tags(self):
         event2 = self.cfg.get('event2', {})
         path = self.get_parameter('tag_positions_file').value
         if not path:
@@ -255,8 +260,10 @@ class CompetitionMission(Node):
             raise RuntimeError(f'Tag positions file missing: {path}. Run tag_mapper first.')
         with open(path, 'r', encoding='utf-8') as f:
             data = yaml.safe_load(f) or {}
-        tags = data.get('tags', [])
-        return {int(t['id']): t for t in tags}
+        return data.get('tags', [])
+
+    def _load_tag_positions(self):
+        return {int(t['id']): t for t in self._load_tags()}
 
     def _approach(self, tag):
         """Where to stand for a tag, facing the tag's face centre: on an arc in front of a face
@@ -269,7 +276,8 @@ class CompetitionMission(Node):
         BOX_HALF = 0.05
         seen = float(tag.get('yaw', 0.0))   # robot -> tag, straight on to the face Level 1 saw
         options = []
-        for face in (seen, wrap_angle(seen + math.pi)):
+        # tags_on_walls: the back of a paper is the other side of the wall
+        for face in (seen,) if self.tags_on_walls else (seen, wrap_angle(seen + math.pi)):
             fx = float(tag['x']) - BOX_HALF * math.cos(face)   # face centre
             fy = float(tag['y']) - BOX_HALF * math.sin(face)
             for k in range(-3, 4):
@@ -343,14 +351,15 @@ class CompetitionMission(Node):
         t = tf.transform.translation
         return math.sqrt(t.x * t.x + t.y * t.y + t.z * t.z), t.x
 
-    def _rotate_360(self):
+    def _rotate_360(self, yaw):
+        """Once around, from and back to `yaw` (facing the tag)."""
         # Four 90-degree heading goals on the spot: controller_node publishes /cmd_vel all the
         # time, so publishing it from here would fight it.
         pose = self._current_pose()
         if pose is None:
             return False
         self.get_logger().info('Performing 360-degree inspection rotation')
-        return all(self._send_goal(pose['x'], pose['y'], wrap_angle(pose['yaw'] + k * math.pi / 2))
+        return all(self._send_goal(pose['x'], pose['y'], wrap_angle(yaw + k * math.pi / 2))
                    for k in (1, 2, 3, 4))
 
     def _set_start_pose(self):
@@ -360,11 +369,13 @@ class CompetitionMission(Node):
         msg = PoseWithCovarianceStamped()
         msg.header.frame_id = self.map_frame   # stamp 0: latest odometry
         msg.pose.pose.orientation.w = 1.0
-        for _ in range(300):   # 30 s
+        start, sent = time.monotonic(), 0.0   # spin_once returns early when messages come in: count seconds
+        while rclpy.ok() and time.monotonic() - start < 30:
             if self._current_pose() is not None:
                 return True
-            if _ % 10 == 0:
+            if time.monotonic() - sent > 1.0:
                 pub.publish(msg)
+                sent = time.monotonic()
             rclpy.spin_once(self, timeout_sec=0.1)
         self.get_logger().error('localization_node did not take the start pose')
         return False
@@ -378,7 +389,8 @@ class CompetitionMission(Node):
         lowest = {}
         for tag_id in sorted(tags):
             lowest.setdefault((round(float(tags[tag_id]['x']), 3), round(float(tags[tag_id]['y']), 3)), tag_id)
-        ids = sorted(lowest.values())[:required]
+        # tags_on_walls: every ID counts on its own, whatever it is on. All of them, not only four.
+        ids = sorted(tags) if self.tags_on_walls else sorted(lowest.values())[:required]
         if not ids:
             self.get_logger().error('No surveyed tag boxes')
             return False
@@ -398,7 +410,8 @@ class CompetitionMission(Node):
             # Spots to see the tag from, nearest first; next one if the robot can't get there
             # (no path: it stops moving). A tag that can't be reached is skipped, not the patrol.
             reached = False
-            for x, y, yaw in self._approach(tag)[:3]:
+            spots = self._approach(tag)
+            for x, y, yaw in spots[:3]:
                 self.get_logger().info(
                     f'Approaching at ({x:.2f}, {y:.2f}), {math.degrees(abs(wrap_angle(yaw - float(tag.get("yaw", 0.0))))):.0f} '
                     f'deg from straight on to the face Level 1 saw')
@@ -410,6 +423,13 @@ class CompetitionMission(Node):
                 all_reached = False
                 continue
             seen = self._tag_distance(tag_id)
+            if seen is None:   # e.g. too slanted: from the spot nearest to straight on
+                spot = min(spots, key=lambda s: abs(wrap_angle(s[2] - float(tag.get('yaw', 0.0)))))
+                if spot != (x, y, yaw):
+                    self.get_logger().info(f'Tag {tag_id} not in view: trying from ({spot[0]:.2f}, {spot[1]:.2f})')
+                    if self._send_goal(*spot):
+                        yaw = spot[2]
+                        seen = self._tag_distance(tag_id)
             if seen is None:
                 self.get_logger().warn(f'At tag {tag_id}: NOT in the camera view')
             else:
@@ -417,21 +437,21 @@ class CompetitionMission(Node):
                 self.get_logger().info(
                     f'At tag {tag_id}: in view, {d:.2f} m from the camera (rule: 0.50), '
                     f'{abs(side) * 100:.0f} cm {"right" if side > 0 else "left"} of the image centre')
-            if not self._rotate_360():
+            if not self._rotate_360(yaw):
                 self.get_logger().error(f'Inspection rotation failed at tag {tag_id}')
                 all_reached = False
             self._pause(0.5)   # a short stop after the turn too
             self.get_logger().info(f'Tag {tag_id} done')
         ok = self._return_to_start()
         self._log_pose_error()
-        return ok and all_reached and len(ids) == required
+        return ok and all_reached and len(ids) >= required
 
-    def _recover_localization(self):
-        # localization_node runs with global_init (event2.launch.py): it finds the start pose
+    def recover_localization(self):
+        # localization_node runs with global_init (event2.launch.py, event3.launch.py): it finds the start pose
         # by matching the lidar scan against the map, then publishes map->base. Keep still until then.
         # Where the scan fits several places equally (a symmetric room, sim Event 2 world), it
         # waits and lists them on /global_candidates: a surveyed tag in view picks one.
-        tags = self._load_tag_positions()  # fail now, not after localizing, if the patrol has no tags
+        tags = self._load_tags()  # fail now, not after localizing, if the patrol has no tags
         self.candidates, self.candidates_at, self.scan = [], 0.0, None
         self.tag_seen = False
         self.create_subscription(PoseArray, '/global_candidates', self._candidates_cb, 10)
@@ -455,6 +475,8 @@ class CompetitionMission(Node):
                 placed = self._odom_yaw()   # TF may not be in yet at the start
             if self._current_pose() is not None:
                 self.cmd_pub.publish(Twist())
+                if self.mode == 'event3_warehouse':
+                    return True
                 turned = self._odom_yaw()
                 if placed is not None and turned is not None and abs(wrap_angle(turned - placed)) > 0.05:
                     p = self._current_pose()
@@ -544,10 +566,11 @@ class CompetitionMission(Node):
 
     def _pick_by_tag(self, tags):
         """Of the tied candidates, the one that puts a tag seen now where Level 1 surveyed its
-        box (within 0.2 m), if every clearly different candidate puts it over 0.3 m away."""
+        box (within 0.2 m), if every clearly different candidate puts it over 0.3 m away.
+        Event 3 has each ID twice, on a green and a red crate: the nearer one counts."""
         if len(self.candidates) < 2:
             return None
-        for tag_id, tag in tags.items():
+        for tag_id in sorted({int(t['id']) for t in tags}):
             try:
                 tf = self.tf_buffer.lookup_transform(self.base_frame, f'{TAG_FRAME_PREFIX}{tag_id}',
                                                      rclpy.time.Time())
@@ -559,8 +582,9 @@ class CompetitionMission(Node):
 
             def err(p):
                 yaw = yaw_from_quaternion(p.orientation)
-                return math.hypot(p.position.x + math.cos(yaw) * bx - math.sin(yaw) * by - float(tag['x']),
-                                  p.position.y + math.sin(yaw) * bx + math.cos(yaw) * by - float(tag['y']))
+                x = p.position.x + math.cos(yaw) * bx - math.sin(yaw) * by
+                y = p.position.y + math.sin(yaw) * bx + math.cos(yaw) * by
+                return min(math.hypot(x - float(t['x']), y - float(t['y'])) for t in tags if int(t['id']) == tag_id)
             # The best lidar fit (localization_node lists them best first) that agrees with the
             # tag; not the smallest tag error: up close a tag barely constrains the heading.
             best = next((p for p in self.candidates if err(p) < 0.2), None)
@@ -592,47 +616,9 @@ class CompetitionMission(Node):
         return True
 
     def _warehouse(self):
-        pairs = self.cfg.get('event3', {}).get('crate_pairs', [])
-        if not pairs:
-            self.get_logger().error(
-                'event3.crate_pairs is empty. Add surveyed source/target approach poses.')
-            return False
-        if not self._capture_start():
-            return False
-        event3 = self.cfg.get('event3', {})
-        fork = event3.get('forklift', {})
-        lift_service = fork.get('service_name', '/forklift/lift')
-        lower_service = fork.get('lower_service_name', '/forklift/lower')
-        for pair in pairs:
-            label = str(pair.get('pair_id', 'unnamed'))
-            source_tag = int(pair.get('source_tag_id', 0))
-            target_tag = int(pair.get('target_tag_id', 0))
-            if source_tag <= 0 or target_tag <= 0 or source_tag % 2 == 0 or target_tag % 2 == 0:
-                self.get_logger().error(
-                    f'Crate pair {label}: source_tag_id and target_tag_id must be '
-                    'odd forklift-accessible tag IDs.')
-                return False
-            source = pair.get('source_approach')
-            target = pair.get('target_approach')
-            if not source or not target:
-                self.get_logger().error(
-                    f'Crate pair {label}: source_approach and target_approach '
-                    'must each define x, y, yaw in map coordinates.')
-                return False
-            self.get_logger().info(f'Warehouse: moving matching crate pair {label}')
-            if not self._send_goal(source['x'], source['y'], source['yaw']):
-                return False
-            if not self._call_trigger(lift_service):
-                return False
-            if not self._send_goal(target['x'], target['y'], target['yaw']):
-                self.get_logger().error(
-                    f'Navigation to target for pair {label} failed; crate may still be lifted. '
-                    'Use the lower service only after checking the robot is safe.')
-                return False
-            if not self._call_trigger(lower_service):
-                return False
-        self.get_logger().info('Configured warehouse crate-pair sequence completed')
-        return True
+        place = self.declare_parameter('place', '').value or self.cfg.get('event3', {}).get('place', 'touch')
+        self.goal_tolerance, self.yaw_tolerance = 0.04, 0.08   # close enough to see the tag and line up
+        return Warehouse(self, os.path.expanduser(self.get_parameter('tag_positions_file').value), place).run()
 
     def run(self):
         if self.mode in ('event1_accuracy', 'event1_speed'):
@@ -640,7 +626,7 @@ class CompetitionMission(Node):
         if self.mode == 'event2_patrol':
             return self._patrol()
         if self.mode == 'event2_recovery':
-            return self._recover_localization()
+            return self.recover_localization()
         if self.mode == 'event3_warehouse':
             return self._warehouse()
         self.get_logger().error(f'Unknown mode: {self.mode}')

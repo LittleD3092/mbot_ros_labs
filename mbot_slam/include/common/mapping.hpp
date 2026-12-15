@@ -17,6 +17,7 @@ public:
 
     void markCellOccupied(int x, int y);
     void markCellFree(int x, int y);
+    bool isWall(int x, int y) const;   // occupied as map_server sees it (65%)
 
     // Convert log-odds to probability percentage [0-100]
     // -1 for unknown cells (ROS format)

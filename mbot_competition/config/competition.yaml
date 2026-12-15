@@ -46,20 +46,13 @@ event2:
   required_patrol_tag_count: 4
   level3_recovery_tag_ids: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
-# Event 3: fill these from a surveyed warehouse layout.
-# Each source/destination is a tag ID with a corresponding map pose.
-# Odd IDs mark forklift-accessible sides; even IDs mark non-forklift sides.
+# Event 3 (warehouse.py). Where the crates are and their IDs come from the mapping run. Green and red
+# ones have the same IDs, so they are told apart by the wall between the corridor and the red area: the
+# longest straight one in the saved map within 0.3 m of red_from_x (m, map frame: from START, facing the
+# right of the competition page's picture). Without such a wall, red_from_x itself is the line.
 event3:
-  crate_pairs: []
-  # Coordinates are forklift approach poses (not crate centers).
-  # The odd tag IDs are the forklift-accessible sides.
-  # Example only; replace with measured values and verify clearances:
-  # crate_pairs:
-  #   - pair_id: "1-2"
-  #     source_tag_id: 1
-  #     target_tag_id: 1
-  #     source_approach: {x: 1.0, y: 0.5, yaw: 0.0}
-  #     target_approach: {x: 2.0, y: 1.0, yaw: 1.57}
-  forklift:
-    service_name: /forklift/lift
-    lower_service_name: /forklift/lower
+  place: stack                     # 100 points a pair, carried at 139 mm. touch: 50, at 95 mm, where the crate hides tags
+  red_from_x: 0.85
+  # The mapping run looks from here first (x y deg): in the corridor, into each of the three cells on the
+  # left, farthest crate 0.9 m away. Then it explores for what's missing.
+  look_first: 0.55 0.63 180, 0.55 1.24 180, 0.55 1.85 180

@@ -1,0 +1,433 @@
+"""Event 3: put each green crate on (or against) the red crate with the same IDs.
+
+Where the crates stand comes from the mapping run's tag survey (tag_mapper: position, direction
+and IDs of every box). The IDs are the same on both colours: left of the
+middle wall (middle_wall) is green, right of it red. For each pair: drive to a spot in front of a fork
+side (odd ID), line up by the tag and pick it up (crate_dock), carry it to the red crate, then
+
+  place: stack   (carried high) line up with the red crate, set it down on top (100 points)
+  place: touch   push it against the red crate, set it down (50 points; needs less lift)
+
+The lidar can't see the crates, so this publishes the planner's map (/map_nav): the walls and
+every crate where it is now, grown for the fork, or for the crate on it.
+
+controller_node publishes /cmd_vel all the time. Launch it with /cmd_vel remapped to
+/cmd_vel_nav: it is passed on only while driving to a goal, not while lining up with a crate.
+"""
+import math
+import os
+import re
+import sys
+import time
+
+import numpy as np
+import rclpy
+import yaml
+from ament_index_python.packages import get_package_share_directory
+from geometry_msgs.msg import Twist
+from nav_msgs.msg import OccupancyGrid
+from rclpy.qos import DurabilityPolicy, QoSProfile
+
+from mbot_competition.crate_dock import LOOSE, ODOM, CrateDock, wrap
+from mbot_competition.wall_checker import dilate
+
+HALF = 0.05                       # m, half a crate
+# The planner keeps 0.11-0.13 m around the robot's centre. Extra for what sticks out when it turns:
+FORK_EXTRA, CARRY_EXTRA = 0.04, 0.08   # m: fork tips at 0.16 m, corners of a carried crate at 0.20 m
+TURN_ROOM = 0.22                  # m: walls at least this far before turning with a crate
+PICK_STOP = 0.09                  # m, robot centre to the crate's face with the fork all the way in
+# Touch: the carried crate's far face is 0.10 m beyond its near one; push 7 mm to be sure
+TOUCH_STOP = PICK_STOP + 2 * HALF - 0.007
+ROOM = (0.13, 0.11)               # m: free around a spot on the grown map: the planner's clearance, then its fallback
+RUN_ROOM = 0.14                   # m, robot's path to another crate's middle: half of each (0.125) and the map's error
+BODY_ROOM = 0.11                  # m, robot's centre to a wall beside it at a crate: its body and 1 cm
+ANY_SIDE = (0.0, math.pi, math.pi / 2, -math.pi / 2)
+TOUCH_FROM = (0.50, 0.45, 0.40)   # m from the red face: closer, the crate on the fork hides its tag (stacking carries higher)
+
+
+def middle_wall(survey, near):
+    """(x0, lean): the wall between the green and the red area is at x0 + lean * y, in the map saved with this survey.
+    The longest straight one within 0.3 m of x = near; (near, 0) if none is 1 m long, or without a map."""
+    base = survey[:-len('_tags.yaml')] if survey.endswith('_tags.yaml') else os.path.join(os.path.dirname(survey), 'map')
+    try:
+        with open(base + '.yaml', encoding='utf-8') as f:
+            info = yaml.safe_load(f)
+        with open(base + '.pgm', 'rb') as f:
+            data = f.read()
+    except OSError:
+        return near, 0.0
+    w, h = map(int, re.match(rb'P5\s+(?:#[^\n]*\n\s*)*(\d+)\s+(\d+)\s+\d+\s', data).groups())
+    rows, cols = np.nonzero(np.frombuffer(data[-w * h:], np.uint8).reshape(h, w) < 90)     # dark: occupied
+    res = float(info['resolution'])
+    x, y = info['origin'][0] + (cols + 0.5) * res, info['origin'][1] + (h - rows - 0.5) * res
+    lines = []
+    for lean in np.arange(-0.16, 0.161, 0.02):
+        x0 = x - lean * y
+        for at in np.arange(near - 0.3, near + 0.301, 0.01):
+            lines.append((len(np.unique(rows[np.abs(x0 - at) < 0.02])) * res, at, lean))
+    lines = np.array(lines)
+    best = lines[lines[:, 0] >= lines[:, 0].max() - 0.021]       # a wall is a few cells thick: the middle of those lines
+    return (float(best[:, 1].mean()), float(best[:, 2].mean())) if best[0, 0] >= 1.0 else (near, 0.0)
+
+
+def read_survey(path, red_from_x):
+    """red_from_x: about where the middle wall is (middle_wall finds it in the map).
+    {'green': {odd ID: (x, y, direction its odd side faces)}, 'red': ...} and a list of problems."""
+    with open(path, encoding='utf-8') as f:
+        tags = (yaml.safe_load(f) or {}).get('tags', [])
+    crates, problems = {'green': {}, 'red': {}}, []
+    wall, lean = middle_wall(path, red_from_x)
+    for t in sorted(tags, key=lambda t: int(t['id']) % 2):     # odd IDs last: they overwrite the even guess
+        x, y, tag = float(t['x']), float(t['y']), int(t['id'])
+        odd = tag if tag % 2 else tag - 1
+        out = float(t['yaw']) + math.pi + (0.0 if tag % 2 else math.pi / 2)   # yaw: looking at the tag
+        color = 'red' if x > wall + lean * y else 'green'
+        old = crates[color].get(odd)
+        if old and math.hypot(old[0] - x, old[1] - y) > 0.05:
+            problems.append(f'two {color} crates with ID {odd}')
+        crates[color][odd] = (x, y, wrap(out))
+    for odd in sorted(set(crates['green']) ^ set(crates['red'])):
+        problems.append(f'ID {odd}: only the {"green" if odd in crates["green"] else "red"} crate was surveyed')
+    return crates, list(dict.fromkeys(problems))
+
+
+def check_survey():
+    """ros2 run mbot_competition check_survey [tags.yaml]: is the mapping run good enough for the mission?
+    A crate listed twice means the robot lost its place while mapping (seen in the sim: such a map scored 0)."""
+    path = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser(
+        '~/mbot_ros_labs/mbot_nav/maps/event3_warehouse_map_tags.yaml')
+    with open(os.path.join(get_package_share_directory('mbot_competition'), 'config', 'competition.yaml'),
+              encoding='utf-8') as f:
+        crates, problems = read_survey(path, float(yaml.safe_load(f)['event3']['red_from_x']))
+    missing = [f'ID {i}: neither crate was surveyed' for i in (1, 3, 5, 7) if not any(i in c for c in crates.values())]
+    for p in problems + missing:
+        print('Survey: ' + p)
+    print('MAP AGAIN: the survey has problems' if problems + missing else 'Survey OK: all 8 crates, each once')
+    return 1 if problems + missing else 0
+
+
+def near_way(x0, y0, x1, y1, crates):
+    """A crate closer than RUN_ROOM to the straight way: driving it would push that crate."""
+    dx, dy = x1 - x0, y1 - y0
+    for c in crates:
+        t = max(0.0, min(1.0, ((c[0] - x0) * dx + (c[1] - y0) * dy) / (dx * dx + dy * dy)))
+        if math.hypot(c[0] - x0 - t * dx, c[1] - y0 - t * dy) < RUN_ROOM:
+            return True
+    return False
+
+
+def reachable(blocked, start):
+    """Cells the robot's centre can get to from cell `start` (row, col), or from a free one within 0.16 m of it."""
+    out, r0, c0 = np.zeros_like(blocked), *start
+    near = [(math.hypot(r - r0, c - c0), r, c) for r in range(max(r0 - 8, 0), min(r0 + 9, blocked.shape[0]))
+            for c in range(max(c0 - 8, 0), min(c0 + 9, blocked.shape[1])) if not blocked[r, c]]
+    todo = [min(near)[1:]] if near else []
+    while todo:
+        r, c = todo.pop()
+        if 0 <= r < blocked.shape[0] and 0 <= c < blocked.shape[1] and not blocked[r, c] and not out[r, c]:
+            out[r, c] = True
+            todo += [(r + 1, c), (r - 1, c), (r, c + 1), (r, c - 1)]
+    return out
+
+
+def tight(x, y, out, end, wx, wy):
+    """Whether a wall (cells wx, wy) is in the body's way at the end of the run-up to the crate at (x, y), on its
+    side facing `out`; end: the robot's centre to the crate's, there. A post beside the crate was hit that way."""
+    return any(np.min(np.hypot(wx - x - d * math.cos(out), wy - y - d * math.sin(out)), initial=math.inf) < BODY_ROOM
+               for d in (end, end + 0.05))
+
+
+def turning_spot(x, y, yaw, wx, wy, crates, forward=0.0, beside=0.19):
+    """How far straight back from (x, y) is the nearest spot with the walls (cells wx, wy) TURN_ROOM away;
+    else the roomiest. Negative: forward, at most `forward` (the way it just backed out of).
+    beside: a turn needs other crates at least this far away."""
+    def rooms(back):
+        px, py = x - back * math.cos(yaw), y - back * math.sin(yaw)
+        return (float(np.min(np.hypot(wx - px, wy - py), initial=math.inf)),
+                min((math.hypot(c[0] - px, c[1] - py) for c in crates), default=math.inf))
+    best, most = 0.0, -1.0
+    ways = [-i * 0.02 for i in range(1, int(forward / 0.02 + 1e-6) + 1)], [i * 0.02 for i in range(1, 21)]
+    for way in ([0.0], *ways):
+        for back in way:
+            room, crate = rooms(back)
+            if back > 0 and (room < 0.12 or crate < 0.19):
+                break                    # the robot itself would touch
+            room = min(room, TURN_ROOM) if crate >= beside else 0.0
+            if room > most + 0.005 or (room == TURN_ROOM and abs(back) < abs(best)):
+                best, most = back, room
+            if room == TURN_ROOM:
+                break                    # the nearest one this way
+    return best
+
+
+class Warehouse:
+    def __init__(self, mission, survey_file, place):
+        self.m, self.log = mission, mission.get_logger()
+        cfg = mission.cfg.get('event3', {})
+        if place not in ('stack', 'touch'):
+            raise RuntimeError(f"event3 place must be 'stack' or 'touch', not '{place}'")
+        self.place = place
+        self.up = '/forklift/raise' if place == 'stack' else '/forklift/lift'   # height to carry at
+        self.crates, self.problems = read_survey(survey_file, float(cfg.get('red_from_x', 0.85)))
+        self.obstacles = {(c, i): p for c in self.crates for i, p in self.crates[c].items()}
+        self.walls, self.grid, self.driving, self.carrying = None, None, False, False
+        self.off_stacks = CARRY_EXTRA      # m: what a carried crate keeps to the finished stacks, less if there's no way
+        self.fork = CrateDock(mission, mission.tf_buffer, mission.cmd_pub, 0).fork
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.map_pub = mission.create_publisher(OccupancyGrid, '/map_nav', latched)
+        mission.create_subscription(OccupancyGrid, '/map', self.on_walls, latched)
+        mission.create_subscription(Twist, '/cmd_vel_nav', self.on_cmd, 10)
+
+    def on_cmd(self, msg):
+        if self.driving:
+            self.m.cmd_pub.publish(msg)
+
+    def on_walls(self, msg):
+        self.walls = msg
+        self.publish_map()
+
+    def publish_map(self):
+        self.m.map_msg = self.grown_map()    # what _room_at and _clear_view look at
+        self.map_pub.publish(self.m.map_msg)
+
+    def grown_map(self):
+        """The walls and the crates, grown for the fork or the crate on it."""
+        info = self.walls.info
+        cells = np.array(self.walls.data, dtype=np.int8).reshape(info.height, info.width)
+        walls = cells >= 50
+        full, stacks = np.zeros_like(walls), np.zeros_like(walls)
+        gy, gx = np.mgrid[:info.height, :info.width]
+        px = info.origin.position.x + (gx + 0.5) * info.resolution
+        py = info.origin.position.y + (gy + 0.5) * info.resolution
+        for (color, odd), (x, y, yaw) in self.obstacles.items():
+            c, s, h = math.cos(yaw), math.sin(yaw), HALF + info.resolution   # as in tag_mapper
+            here = (np.abs(c * (px - x) + s * (py - y)) <= h) & (np.abs(-s * (px - x) + c * (py - y)) <= h)
+            full |= here
+            if color == 'green' and self.crates['red'].get(odd) == (x, y, yaw):     # placed on its match
+                stacks |= here
+        # Stacking carries the crate, and the fork, above the crates on the floor: only walls and stacks are in its way
+        extra = CARRY_EXTRA if self.carrying else FORK_EXTRA
+        over = 0.0 if self.carrying and self.place == 'stack' else extra
+        full = (dilate(walls, int(round(extra / info.resolution))) | dilate(full, int(round(over / info.resolution)))
+                | dilate(stacks, int(round((self.off_stacks if self.carrying else over) / info.resolution))))
+        out = OccupancyGrid(header=self.walls.header, info=info)
+        out.data = np.where(full, 100, cells).astype(np.int8).ravel().tolist()
+        return out
+
+    # ---------------------------------------------------------------- moves
+    def wall_cells(self):
+        """Where the map's wall cells are: x and y (m)."""
+        info = self.walls.info
+        gy, gx = np.where(np.array(self.walls.data).reshape(info.height, info.width) >= 50)
+        return info.origin.position.x + (gx + 0.5) * info.resolution, info.origin.position.y + (gy + 0.5) * info.resolution
+
+    def spots(self, crate, sides, distances, stop=PICK_STOP):
+        """Places to line up from: (x, y, yaw, distance to the face, side), roomy ones first, then longest run-up.
+        Sides where the robot ends up (stop: m from the face) against a wall last."""
+        x, y, yaw = crate
+        here, out = self.m._current_pose(), []
+        for room, d in ((room, d) for room in ROOM for d in distances):
+            some = []
+            for side in sides:
+                a = wrap(yaw + side)
+                # Straight in front, or beside that if a wall is close: lining up corrects a few cm
+                for off in (0.0, 0.03, -0.03, 0.06, -0.06):
+                    px = x + (HALF + d) * math.cos(a) - off * math.sin(a)
+                    py = y + (HALF + d) * math.sin(a) + off * math.cos(a)
+                    if self.m._room_at(px, py, room) and not self.wall_between(px, py, x, y):
+                        some.append((px, py, wrap(a + math.pi), d, side))
+                        break
+            out += sorted(some, key=lambda s: math.hypot(s[0] - here['x'], s[1] - here['y']) if here else 0)
+        wx, wy = self.wall_cells()
+        bad = {side: tight(x, y, yaw + side, HALF + stop, wx, wy) for side in sides}
+        return sorted(out, key=lambda s: bad[s[4]])
+
+    def within_reach(self, spots):
+        """The spots there is a way to, with the planner's fallback clearance."""
+        m, p = self.m.map_msg, self.m._current_pose()
+        if not p:
+            return []
+        info = m.info
+        cell = lambda x, y: (int((y - info.origin.position.y) / info.resolution), int((x - info.origin.position.x) / info.resolution))
+        grid = np.array(m.data, dtype=np.int8).reshape(info.height, info.width)
+        ok = reachable(dilate((grid >= 50) | (grid < 0), int(round(ROOM[1] / info.resolution))), cell(p['x'], p['y']))
+        return [s for s in spots if any(ok[r, c] for r0, c0 in [cell(s[0], s[1])]
+                                        for r in range(r0 - 1, r0 + 2) for c in range(c0 - 1, c0 + 2))]
+
+    def wall_between(self, x, y, cx, cy):
+        info, n = self.walls.info, int(math.hypot(cx - x, cy - y) / 0.01)
+        for i in range(n + 1):
+            gx = int((x + (cx - x) * i / n - info.origin.position.x) / info.resolution)
+            gy = int((y + (cy - y) * i / n - info.origin.position.y) / info.resolution)
+            if self.walls.data[gy * info.width + gx] >= 50:
+                return True
+        return False
+
+    def drive(self, x, y, yaw):
+        self.driving = True
+        try:
+            if self.m._send_goal(x, y, yaw):
+                return True
+            p = self.m._current_pose()         # close enough for lining up to correct the rest?
+            return bool(p) and math.hypot(p['x'] - x, p['y'] - y) < 0.08 and abs(wrap(p['yaw'] - yaw)) < math.radians(12)
+        finally:
+            self.driving = False
+            self.m.cmd_pub.publish(Twist())
+
+    def dock_to(self, tag, crate, side, dist):
+        """CrateDock for one side of a crate; a tag with the same ID elsewhere is ignored."""
+        a = crate[2] + side
+        fx, fy = crate[0] + HALF * math.cos(a), crate[1] + HALF * math.sin(a)
+        t = self.m.tf_buffer.lookup_transform(ODOM, self.m.map_frame, rclpy.time.Time()).transform
+        yaw = 2 * math.atan2(t.rotation.z, t.rotation.w)
+        near = (t.translation.x + math.cos(yaw) * fx - math.sin(yaw) * fy,
+                t.translation.y + math.sin(yaw) * fx + math.cos(yaw) * fy)
+        return CrateDock(self.m, self.m.tf_buffer, self.m.cmd_pub, tag, dist, near)
+
+    def put_down_here(self):
+        """Give up carrying: set the crate down where the robot stands and back away from it."""
+        p = self.m._current_pose()
+        self.fork('/forklift/lower')
+        dock = CrateDock(self.m, self.m.tf_buffer, self.m.cmd_pub, 0)
+        dock.face_ahead(PICK_STOP)
+        dock.back_off(0.40)          # so there's room to pick it up again
+        d = PICK_STOP + HALF
+        return p['x'] + d * math.cos(p['yaw']), p['y'] + d * math.sin(p['yaw']), wrap(p['yaw'] + math.pi)
+
+    def pick(self, odd):
+        """'ok', 'blocked' (no room in front of it now) or 'failed'."""
+        crate = self.crates['green'][odd]
+        others, end = [c for k, c in self.obstacles.items() if k != ('green', odd)], HALF + PICK_STOP
+        spots = [s for s in self.spots(crate, (0.0, math.pi), (0.40, 0.35, 0.30, 0.26))
+                 if not near_way(s[0], s[1], crate[0] - end * math.cos(s[2]), crate[1] - end * math.sin(s[2]), others)]
+        if not spots:
+            return 'blocked'
+        for x, y, yaw, d, side in spots[:3]:
+            if not self.drive(x, y, yaw):
+                continue
+            dock = self.dock_to(odd, crate, side, d)
+            if dock.pick(PICK_STOP, self.up):
+                if dock.still_there():
+                    self.log.warn(f'Crate {odd} is still on the floor')
+                    self.fork('/forklift/lower')
+                    return 'failed'
+                at = dock.error()[0]
+                back = self.back_to_turn(odd, at - PICK_STOP)
+                if back > 0:
+                    dock.back_off(at + back, further=True)
+                elif back < 0:
+                    dock.go_in(at + back)
+                return 'ok'
+            self.fork('/forklift/lower')
+            if dock.face:
+                dock.back_off(d)
+        return 'failed'
+
+    def back_to_turn(self, odd, forward):
+        """How far straight back (m; negative: forward) the carried crate clears the walls in a turn, or has
+        the most room."""
+        p = self.m._current_pose()
+        if not p:
+            return 0.0
+        wx, wy = self.wall_cells()
+        others = [c for k, c in self.obstacles.items() if k != ('green', odd)]
+        # Carried low, the crate sweeps 0.20 m around the robot: the others' middles have to be 0.27 m away
+        return turning_spot(p['x'], p['y'], p['yaw'], wx, wy, others, forward, 0.19 if self.place == 'stack' else 0.27)
+
+    def beside(self, red, side):
+        """Where a crate pushed against this side of a red one stands."""
+        a = red[2] + side
+        return red[0] + 2 * HALF * math.cos(a), red[1] + 2 * HALF * math.sin(a), wrap(a)
+
+    def keeps_room(self, odd, side, others):
+        """Whether the other red crates can still be reached with this one placed on that side of its match."""
+        before = self.m.map_msg
+        self.obstacles[('green', odd)] = self.beside(self.crates['red'][odd], side)
+        self.m.map_msg = self.grown_map()
+        ok = all(self.spots(self.crates['red'][i], ANY_SIDE, TOUCH_FROM) for i in others)
+        del self.obstacles[('green', odd)]
+        self.m.map_msg = before
+        return ok
+
+    def put(self, odd, others):
+        """Carry the crate to its red one and place it. Where it ended up: ('placed', pose) or ('failed', pose)."""
+        red = self.crates['red'][odd]
+        stack = self.place == 'stack'
+        if stack:         # from any side: the prongs stay in the green one's slots, above the red one
+            for self.off_stacks in (CARRY_EXTRA, CARRY_EXTRA / 2, 0.0):     # a stack can narrow the only way (layout 7)
+                self.publish_map()
+                spots = self.spots(red, ANY_SIDE, (0.40, 0.35, 0.30))
+                there = self.within_reach(spots)
+                if there:
+                    spots = there
+                    break
+        else:
+            spots = self.spots(red, ANY_SIDE, TOUCH_FROM, TOUCH_STOP)
+            good = {side: self.keeps_room(odd, side, others) for side in {s[4] for s in spots}}
+            spots.sort(key=lambda s: not good[s[4]])
+        for x, y, yaw, d, side in spots[:4]:
+            if not self.drive(x, y, yaw):
+                continue
+            tag = odd if side in (0.0, math.pi) else odd + 1
+            dock = self.dock_to(tag, red, side, d)
+            if stack:
+                if dock.run(PICK_STOP, allowed=LOOSE) and self.fork('/forklift/release'):
+                    dock.face_ahead(PICK_STOP)       # straight out: along the red one's line would drag the crate
+                    dock.back_off(d)
+                    self.fork('/forklift/lower')
+                    return 'placed', red
+            elif dock.run(TOUCH_STOP, gate=0.26) and self.fork('/forklift/lower'):
+                dock.back_off(d)
+                return 'placed', self.beside(red, side)
+            if dock.face:
+                dock.back_off(d)
+            self.fork(self.up)
+        self.log.error(f'Could not place crate {odd} (no room in front of the red one, or not lined up): setting it down')
+        return 'failed', self.put_down_here()
+
+    # ----------------------------------------------------------------- run
+    def run(self):
+        for p in self.problems:
+            self.log.warn(f'Survey: {p}')
+        # The red crate farthest from START first: one that's been placed at may block the way to those behind it
+        todo = sorted((i for i in self.crates['green'] if i in self.crates['red']),
+                      key=lambda i: -math.hypot(*self.crates['red'][i][:2]))
+        if not todo:
+            self.log.error('No pair of crates in the survey')
+            return False
+        # The arena looks nearly the same turned by 180 deg: the lidar alone often can't tell where it is
+        if not self.m.recover_localization() or not self.m._capture_start() or not self.m._spin_wait(lambda: self.walls is not None, 10, '/map'):
+            return False
+        if not self.fork('/forklift/lower'):     # nothing works without the fork: say so before driving
+            return False
+        start, left, placed, blocked = time.monotonic(), {i: 2 for i in todo}, 0, 0
+        while todo and blocked < len(todo):
+            odd = todo.pop(0)
+            self.log.info(f'Crate {odd}: picking up the green one')
+            result = self.pick(odd)
+            if result == 'blocked':              # e.g. another crate in front: that one first
+                self.log.info(f'Crate {odd}: no room in front of it now, later')
+                todo.append(odd)
+                blocked += 1
+                continue
+            blocked = 0
+            if result == 'ok':
+                del self.obstacles[('green', odd)]
+                self.carrying = True
+                self.publish_map()
+                result, pose = self.put(odd, todo)
+                self.carrying = False
+                self.crates['green'][odd] = self.obstacles[('green', odd)] = pose
+                self.publish_map()
+            if result == 'placed':
+                placed += 1
+                self.log.info(f'Crate {odd}: placed ({self.place}), {time.monotonic() - start:.0f} s so far')
+            else:
+                left[odd] -= 1
+                self.log.warn(f'Crate {odd}: failed' + (', trying again later' if left[odd] else ', giving up'))
+                if left[odd]:
+                    todo.append(odd)
+        for odd in todo:
+            self.log.error(f'Crate {odd}: never had room in front of it')
+        self.log.info(f'{placed} of {len(left)} crates placed ({self.place})')
+        return placed == len(left)

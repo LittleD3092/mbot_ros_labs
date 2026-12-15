@@ -35,6 +35,7 @@ def stack(context):
     run_dir = os.path.abspath(LaunchConfiguration('run_dir').perform(context))
     mode = LaunchConfiguration('mode').perform(context)
     tags = os.path.join(run_dir, 'tags.yaml')
+    on_walls = {'tags_on_walls': LaunchConfiguration('tags_on_walls').perform(context) == 'true'}
     navigation = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(
             get_package_share_directory('mbot_nav'), 'launch', 'navigation.launch.py')),
@@ -42,12 +43,12 @@ def stack(context):
                           'map_topic': '/map_nav', 'use_wall_map': 'true', 'stop_at_corners': 'true',
                           'global_init': 'true' if mode == 'event2_recovery' else 'false'}.items())
     tag_mapper = Node(package='mbot_competition', executable='tag_mapper', name='tag_mapper',
-                      output='screen', parameters=[{'initial_file': tags}])
+                      output='screen', parameters=[{'initial_file': tags}, on_walls])
     mission = Node(package='mbot_competition', executable='mission_runner',
                    name='mbot_competition_mission', output='screen',
                    parameters=[{'mode': mode, 'tag_positions_file': tags,
                                 'config': os.path.join(get_package_share_directory('mbot_competition'),
-                                                       'config', 'competition.yaml')}])
+                                                       'config', 'competition.yaml')}, on_walls])
     return [navigation, tag_mapper,
             TimerAction(period=float(LaunchConfiguration('mission_delay').perform(context)), actions=[mission])]
 
@@ -60,6 +61,7 @@ def generate_launch_description():
         DeclareLaunchArgument('map', default_value='sim/worlds/event2.yaml', description='world YAML'),
         DeclareLaunchArgument('tags', default_value='sim/worlds/event2_boxes.yaml',
                               description='tag boxes YAML (sim/fake_camera.py)'),
+        DeclareLaunchArgument('tags_on_walls', default_value='true', description='as in event2.launch.py'),
         DeclareLaunchArgument('start_x', default_value='0.0'),
         DeclareLaunchArgument('start_y', default_value='0.0'),
         DeclareLaunchArgument('start_theta', default_value='0.0'),

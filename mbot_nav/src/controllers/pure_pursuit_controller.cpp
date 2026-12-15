@@ -143,8 +143,16 @@ bool PurePursuitController::findLookaheadPoint(
     // The last waypoint is never popped: the goal check in computeVelocityCommands handles it.
     // With stop_at_corners the robot drives right up to a sharp corner (see below): pop it 2 cm
     // short, so the lookahead point isn't left millimetres away.
+    // Without it, a corner cut by millimetres is still popped once the robot is corner_passed along the
+    // next segment: Event 1's lap stalled 15 cm after two corners (robot, 0.3 m/s), turning back to the
+    // lookahead point it had just passed. Later than that rule, so the curve itself stays as it was.
+    auto pastCorner = [&]() {
+        const double len = std::hypot(path_[1].x - path_[0].x, path_[1].y - path_[0].y);
+        return segmentT(path_[0], path_[1]) * len > corner_passed &&
+               segmentDist(path_[0], path_[1]) < segmentDist(seg_start_, path_[0]);
+    };
     while (path_.size() > 1 &&
-           (segmentT(seg_start_, path_[0]) >= 1.0 ||
+           (segmentT(seg_start_, path_[0]) >= 1.0 || pastCorner() ||
             (stop_at_corners && std::hypot(path_[0].x - x, path_[0].y - y) < 0.02) ||
             (stop_at_corners && segmentT(path_[0], path_[1]) > 0.0 &&
              segmentDist(path_[0], path_[1]) < segmentDist(seg_start_, path_[0])))) {
