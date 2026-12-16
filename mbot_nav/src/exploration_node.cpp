@@ -43,6 +43,11 @@ public:
         // 10 minute limit for exploring and returning.
         return_after_sec_ = this->declare_parameter<double>("return_after_sec", 0.0);
         survey_priority_ = this->declare_parameter<bool>("survey_priority", false);
+        // The goals come from RViz (2D Goal Pose): only go home, once every tag is seen or the time is up
+        manual_goals_ = this->declare_parameter<bool>("manual_goals", false);
+        found_sub_ = this->create_subscription<std_msgs::msg::Bool>(
+            "/all_tags_found", rclcpp::QoS(1).transient_local(),
+            [this](const std_msgs::msg::Bool::SharedPtr msg) { all_found_ = msg->data; });
         // Places to look from before exploring: "x y deg, x y deg, ..." (map frame; Event 3: into each cell)
         std::istringstream places(this->declare_parameter<std::string>("look_first", ""));
         for (std::string place; std::getline(places, place, ',');) {
@@ -70,6 +75,8 @@ private:
     rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
     rclcpp::Subscription<geometry_msgs::msg::PoseArray>::SharedPtr viewpoint_sub_;
     geometry_msgs::msg::PoseArray::SharedPtr viewpoints_;
+    rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr found_sub_;
+    bool manual_goals_ = false, all_found_ = false;
 
     // Timer for periodic frontier selection
     rclcpp::TimerBase::SharedPtr timer_;
@@ -274,6 +281,11 @@ private:
         if (!is_returning_ && return_after_sec_ > 0.0 &&
             (this->now() - *start_time_).seconds() > return_after_sec_) {
             returnHome("Time limit reached.");
+            return;
+        }
+
+        if (!is_returning_ && manual_goals_) {
+            if (all_found_) returnHome("All tags seen.");
             return;
         }
 

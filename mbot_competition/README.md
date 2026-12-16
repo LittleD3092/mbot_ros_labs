@@ -423,6 +423,11 @@ This step can be performed before the competition timer starts.
 
 ```bash
 ros2 launch mbot_competition event3_explore.launch.py
+
+# Or set the goals yourself: click 2D Goal Pose in RViz (second command, another terminal), facing each crate.
+# Once it has seen all 8 crates (or after 8 minutes) it drives back to START and saves the map by itself.
+ros2 launch mbot_competition event3_explore.launch.py manual_goals:=true
+ros2 run rviz2 rviz2 -d ~/mbot_ros_labs/mbot_nav/rviz/path_planning.rviz
 ```
 
 Take the fork's rack off first, and start at START, facing the right of the competition page's picture.

@@ -33,6 +33,7 @@ from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
+from std_msgs.msg import Bool
 from tf2_ros import Buffer, TransformListener
 from visualization_msgs.msg import MarkerArray
 
@@ -100,6 +101,7 @@ class WallChecker(Node):
         self.create_subscription(OccupancyGrid, '/map', self.on_map, latched, callback_group=slow)
         self.create_subscription(MarkerArray, '/tag_boxes', self.on_tag_boxes, 10)
         self.vp_pub = self.create_publisher(PoseArray, '/wall_viewpoints', latched)
+        self.found_pub = self.create_publisher(Bool, '/all_tags_found', latched)
         self.create_timer(0.2, self.look)
         # spots() is quick, and exploration_node waits at each heading until it is dropped here
         self.create_timer(0.5 if self.tags_on_walls else 2.0, self.publish_viewpoints, callback_group=slow)
@@ -129,6 +131,7 @@ class WallChecker(Node):
             found = sum(len(places) >= self.boxes_per_pair for places in pairs.values())
         if not self.tags_found and found >= self.required_pairs:
             self.tags_found = True
+            self.found_pub.publish(Bool(data=True))
             self.get_logger().info('All %d %s found: no more wall checks.' % (
                 self.required_pairs, 'tags' if self.tags_on_walls else 'tag ID pairs'))
 

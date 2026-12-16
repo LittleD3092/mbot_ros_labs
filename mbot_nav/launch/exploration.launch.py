@@ -43,6 +43,7 @@ def generate_launch_description():
         name='exploration_node',
         output='screen',
         parameters=[{'survey_priority': ParameterValue(LaunchConfiguration('survey_priority'), value_type=bool),
+                     'manual_goals': ParameterValue(LaunchConfiguration('manual_goals'), value_type=bool),
                     'look_first': ParameterValue(LaunchConfiguration('look_first'),value_type=str),
                      'return_after_sec': ParameterValue(LaunchConfiguration('return_after_sec'),
                                                          value_type=float)}],
@@ -59,6 +60,7 @@ def generate_launch_description():
         DeclareLaunchArgument('return_after_sec', default_value='0.0',
                               description='exploration_node heads home this long after the start (0 = never)'),
         DeclareLaunchArgument('survey_priority', default_value='false'),
+        DeclareLaunchArgument('manual_goals', default_value='false', description='as in event2.launch.py'),
         # Event 2 controller behaviour, off for everything else (Event 3 and the labs)
         DeclareLaunchArgument('use_wall_map', default_value='false',
                               description='controller: shorter lookahead near walls'),
