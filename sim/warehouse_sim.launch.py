@@ -65,7 +65,8 @@ def stack(context):
     scan_filter = Node(package='mbot_competition', executable='scan_filter', name='scan_filter', output='screen')
     mission = Node(package='mbot_competition', executable='mission_runner', name='mbot_competition_mission',
                    output='screen', parameters=[{
-                       'mode': 'event3_warehouse', 'place': arg('place'), 'tag_positions_file': tags,
+                       'mode': 'event3_warehouse', 'place': arg('place'), 'reseat': LaunchConfiguration('reseat'),
+                       'tag_positions_file': tags,
                        'config': os.path.join(get_package_share_directory('mbot_competition'),
                                               'config', 'competition.yaml')}])
     return [robot, rviz, scan_filter, navigation, TimerAction(period=8.0, actions=[mission])]
@@ -75,6 +76,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('crate', default_value='', description='0-3: only pick up this green crate'),
         DeclareLaunchArgument('place', default_value='touch', description='touch | stack'),
+        DeclareLaunchArgument('reseat', default_value='true', description='as in event3.launch.py'),
         DeclareLaunchArgument('layout', default_value='', description='a number: random crates, instead of the picture\'s'),
         DeclareLaunchArgument('explored', default_value='',
                               description='folder with map.yaml and tags.yaml from explore_sim, instead of the true ones'),

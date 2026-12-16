@@ -482,6 +482,8 @@ Before running, verify:
 - No crate has moved since the mapping run: the crates' places and IDs come from it.
 - `event3.red_from_x` in `competition.yaml` separates the green crates (left) from the red ones (right).
 - `event3.place` in `competition.yaml` is `stack` (100 points a pair) or `touch` (50).
+- Before stacking, the robot sets the crate down and drives into it to push it back on the fork (about 15 s a crate).
+  To skip that, add `reseat:=false` to the launch command below.
 - The fork is set up (`config/forklift.yaml`, see [EVENT3.md](EVENT3.md)), and the rack is back on, all the way down.
 
 **2. Start the Event 3 warehouse mission**

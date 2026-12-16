@@ -85,6 +85,7 @@ def generate_launch_description():
             'config': config,
             'mode': 'event3_warehouse',
             'place': LaunchConfiguration('place'),
+            'reseat': LaunchConfiguration('reseat'),
             'tag_positions_file': LaunchConfiguration('crates_file'),
         }],
     )
@@ -135,6 +136,11 @@ def generate_launch_description():
             'place',
             default_value='',
             description='stack (100 points a pair) | touch (50); empty: event3.place in the config',
+        ),
+        DeclareLaunchArgument(
+            'reseat',
+            default_value='true',
+            description='before stacking, set the crate down and push it back on the fork (~15 s a crate); false: not',
         ),
         DeclareLaunchArgument(
             'start_foxglove',

@@ -618,7 +618,8 @@ class CompetitionMission(Node):
     def _warehouse(self):
         place = self.declare_parameter('place', '').value or self.cfg.get('event3', {}).get('place', 'touch')
         self.goal_tolerance, self.yaw_tolerance = 0.04, 0.08   # close enough to see the tag and line up
-        return Warehouse(self, os.path.expanduser(self.get_parameter('tag_positions_file').value), place).run()
+        return Warehouse(self, os.path.expanduser(self.get_parameter('tag_positions_file').value), place,
+                         self.declare_parameter('reseat', True).value).run()
 
     def run(self):
         if self.mode in ('event1_accuracy', 'event1_speed'):

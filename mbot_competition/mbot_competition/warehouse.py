@@ -41,6 +41,7 @@ TOUCH_STOP = PICK_STOP + 2 * HALF - 0.007
 ROOM = (0.13, 0.11)               # m: free around a spot on the grown map: the planner's clearance, then its fallback
 RUN_ROOM = 0.14                   # m, robot's path to another crate's middle: half of each (0.125) and the map's error
 CLOSE = 0.45                      # m: green crates with their middles this close: the safer one to pick up goes first
+RESEAT = 0.03                     # m: how far to drive into the crate set down to push it back on the fork (it slid up to 17 mm)
 BODY_ROOM = 0.11                  # m, robot's centre to a wall beside it at a crate: its body and 1 cm
 ANY_SIDE = (0.0, math.pi, math.pi / 2, -math.pi / 2)
 TOUCH_FROM = (0.50, 0.45, 0.40)   # m from the red face: closer, the crate on the fork hides its tag (stacking carries higher)
@@ -171,12 +172,12 @@ def turning_spot(x, y, yaw, wx, wy, crates, forward=0.0, beside=0.19):
 
 
 class Warehouse:
-    def __init__(self, mission, survey_file, place):
+    def __init__(self, mission, survey_file, place, reseat=True):
         self.m, self.log = mission, mission.get_logger()
         cfg = mission.cfg.get('event3', {})
         if place not in ('stack', 'touch'):
             raise RuntimeError(f"event3 place must be 'stack' or 'touch', not '{place}'")
-        self.place = place
+        self.place, self.reseat = place, reseat
         self.up = '/forklift/raise' if place == 'stack' else '/forklift/lift'   # height to carry at
         self.crates, self.problems = read_survey(survey_file, float(cfg.get('red_from_x', 0.85)))
         self.obstacles = {(c, i): p for c in self.crates for i, p in self.crates[c].items()}
@@ -381,6 +382,20 @@ class Warehouse:
         self.m.map_msg = before
         return ok
 
+    def push_back(self, x, y, yaw):
+        """Set the carried crate down, drive into it and lift it again: all the way back and straight on the fork.
+        False if the fork isn't up again."""
+        ahead = PICK_STOP + HALF + RESEAT
+        others = list(self.obstacles.values())
+        if way_room(x, y, x + ahead * math.cos(yaw), y + ahead * math.sin(yaw), others) < 2 * HALF + RESEAT:
+            self.log.warn('A crate where this one would be set down: not pushing it back on the fork')
+            return True
+        dock = CrateDock(self.m, self.m.tf_buffer, self.m.cmd_pub, 0)
+        if self.fork('/forklift/lower'):
+            dock.face_ahead(RESEAT)
+            dock.go_in(0.0)
+        return self.fork(self.up)
+
     def put(self, odd, others):
         """Carry the crate to its red one and place it. Where it ended up: ('placed', pose) or ('failed', pose)."""
         red = self.crates['red'][odd]
@@ -402,6 +417,8 @@ class Warehouse:
         for x, y, yaw, d, side in spots[:4]:
             if not self.drive(x, y, yaw):
                 continue
+            if stack and self.reseat and not self.push_back(x, y, yaw):
+                break                            # fork not up: it would ram the red one
             tag = odd if side in (0.0, math.pi) else odd + 1
             dock = self.dock_to(tag, red, side, d)
             if stack:
