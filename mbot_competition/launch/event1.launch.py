@@ -77,6 +77,9 @@ def generate_launch_description():
         executable='slam_node',
         name='slam_node',
         output='screen',
+        # From START the beams skim along the far walls and erased them after the lap: 9-14 cm holes (robot, 2026-12-16).
+        # None with 0.4, with the same runs replayed; 0.16, as in Events 2 and 3, still left 8 cm.
+        parameters=[{'keep_walls': 0.4}],
     )
 
     # Follows the route the mission runner sends on /waypoints, using slam_node's map pose
@@ -91,10 +94,10 @@ def generate_launch_description():
         parameters=[{
             'use_localization': True,
             'linear_speed': ParameterValue(PythonExpression(
-                ["'", LaunchConfiguration('speed_linear'), "' if '", mode, "' == 'event1_speed' else '0.2'"]),
+                ["'", LaunchConfiguration('speed_linear'), "' or ('0.3' if '", mode, "' == 'event1_speed' else '0.2')"]),
                 value_type=float),
             'angular_speed_limit': ParameterValue(PythonExpression(
-                ["'", LaunchConfiguration('speed_angular'), "' if '", mode, "' == 'event1_speed' else '0.7854'"]),
+                ["'", LaunchConfiguration('speed_angular'), "' or ('1.2' if '", mode, "' == 'event1_speed' else '0.7854')"]),
                 value_type=float),
         }],
     )
@@ -157,10 +160,10 @@ def generate_launch_description():
             default_value='event1_accuracy',
             description='event1_accuracy or event1_speed',
         ),
-        DeclareLaunchArgument('speed_linear', default_value='0.3',
-                              description='speed run only: max forward speed (m/s)'),
-        DeclareLaunchArgument('speed_angular', default_value='1.2',
-                              description='speed run only: max turn rate (rad/s)'),
+        DeclareLaunchArgument('speed_linear', default_value='',
+                              description='max forward speed (m/s); empty: 0.2 for accuracy, 0.3 for speed'),
+        DeclareLaunchArgument('speed_angular', default_value='',
+                              description='max turn rate (rad/s); empty: 0.7854 for accuracy, 1.2 for speed'),
         DeclareLaunchArgument('record', default_value='true',
                               description='record the run to a bag in bag_dir'),
         DeclareLaunchArgument('bag_dir', default_value='~/mbot_ros_labs/mbot_rosbags'),
