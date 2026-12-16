@@ -78,7 +78,8 @@ def generate_launch_description():
         actions=[Node(package='mbot_nav', executable='exploration_node',
                       name='exploration_node', output='screen', remappings=nav_map,
                       # with tags, as in event2.launch.py: home after 5 min
-                      parameters=[{'look_first': ParameterValue(LaunchConfiguration('look_first'), value_type=str),
+                      parameters=[{'survey_priority': ParameterValue(LaunchConfiguration('floor_first'), value_type=bool),
+                                   'look_first': ParameterValue(LaunchConfiguration('look_first'),value_type=str),
                                    'return_after_sec': PythonExpression([LaunchConfiguration('explore_time'), " if '", tags, "' else 0.0"])}])],
         condition=IfCondition(LaunchConfiguration('explore')),
     )
