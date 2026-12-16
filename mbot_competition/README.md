@@ -271,7 +271,7 @@ file only lists boxes seen `min_observations` times (3).
 The lidar finishes the map before the camera has seen every wall, so `wall_checker` marks the
 wall cells and open-floor points (0.25 m or more from walls) the camera has seen and publishes
 `/wall_viewpoints`: spots facing the ones it has not. With `tags_on_walls`, each side of a wall
-counts by itself, and only once seen from at most 55 degrees off straight on. After the frontiers
+counts by itself, and only once seen from at most 55 degrees off straight on. With the default Event 2 settings, after the frontiers
 run out, `exploration_node` drives to those viewpoints (one it can't reach now is tried again later; one
 it has waited 8 s at is dropped) and then returns to the start. Once `tag_mapper` has
 confirmed tags in 4 places over 0.3 m apart (`tags_on_walls:=false`: all 4 ID pairs), the wall checks stop: the explorer
@@ -280,6 +280,11 @@ only finishes the frontiers. Its log says
 patrol together, so the explorer heads home after `explore_time` seconds (default 300) even
 with viewpoints left: `explore_time:=240` leaves more for the patrol. In RViz, add a PoseArray
 display on `/wall_viewpoints` (sim/sim_tags.rviz has one).
++ The shared exploration node also supports `survey_priority` (default `false`).
++ The competition launch forwards `floor_first` to this parameter, so standard
++ Event 2 exploration retains the behavior above. Runs with `floor_first:=true`,
++ including Event 3 preliminary mapping, enable interleaved floor surveying
++ and frontier exploration. See Stage 1 of Event 3 below.
 
 `event2.launch.py` turns on two controller options. They are off by default in `mbot_nav`'s
 exploration and navigation launches, so Event 1 doesn't use them (Event 3 does):
@@ -427,8 +432,15 @@ This launch starts:
 - Robot hardware and LiDAR.
 - SLAM and navigation.
 - Camera and AprilTag detector, recording every crate's place and IDs.
-- Autonomous exploration until all 8 crates are found.
+- Autonomous exploration and priority floor-camera surveying, aiming to find all 8 crates
+   while completing the map and respecting the existing exploration time limit.
 - Foxglove bridge for visualization.
+In another terminal with both workspaces sourced, verify the updated parameter:
+```bash
+ros2 param get /exploration_node survey_priority
+```
+Expected for Event 3: `Boolean value is: True`.
+Standard Event 2 defaults should report `False`.
 
 **2. Complete exploration**
 
@@ -454,7 +466,7 @@ ls -lh ~/mbot_ros_labs/mbot_nav/maps/event3_warehouse_map*
 ros2 run mbot_competition check_survey
 ```
 
-No `colcon build` is needed: the mission loads these files by their path.
+No `colcon build` is needed after saving these map files: the mission loads these files by their path.
 
 ### Stage 2: Autonomous Warehouse Mission
 
