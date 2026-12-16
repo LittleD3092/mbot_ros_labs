@@ -401,6 +401,14 @@ class CompetitionMission(Node):
             return False
         if not self._capture_start():
             return False
+        if self.mode == 'event2_recovery':
+            # Level 3 ends at the mapping start (Level 1's start = the saved map's origin, where SLAM
+            # began, heading 0), not at the random spot the robot was placed. Same goal as Level 2.
+            placed = self.start_pose
+            self.start_pose = {'x': 0.0, 'y': 0.0, 'yaw': 0.0}
+            self.get_logger().info(
+                f'Level 3: will return to the mapping start (map origin 0, 0, 0 deg), '
+                f'not the placed pose ({placed["x"]:.2f}, {placed["y"]:.2f})')
         # Stops are picked on the map (room, line of sight): without it every tag is straight on
         self._spin_wait(lambda: self.map_msg is not None, 10, f'the map on {self.map_topic}')
         all_reached = True
