@@ -21,6 +21,7 @@ FLOOR_STEP, are checked the same way.
 With tags_on_walls (Event 2's default) a tag can be a paper on a wall: what must be seen is then
 each side of a wall by itself, and from at most MAX_SLANT off straight on. A drive along a corridor
 shows little of that, so the viewpoints are then spots to look around from, one heading after another.
+Dead ends come first: the competition's arena had a tag in four of its five (photo of 2026-12-16).
 """
 import math
 import threading
@@ -59,6 +60,8 @@ HALF_IMAGE, HALF_TAG = math.radians(29.6), 0.045   # the camera's real half angl
 MAX_SLANT = math.radians(55)     # tags_on_walls: a tag is read up to 60 deg off straight on
 FLOOR_STEP = 0.08               # m: floor point spacing (a box is 0.10 m)
 CRATE_MARGIN = 0.10             # m: the same with floor_first: a crate's middle is at least this far from a wall
+DEAD_END = 0.6                  # m: a wall within this in all directions but one opening (squares are 0.61 m) ...
+OPENING = 0.3                   # ... which takes up less than this part of a turn (more: just beside a wall)
 APART = 0.5                     # m: closer boxes with the same IDs may be one box, mapped twice
 
 
@@ -107,7 +110,7 @@ class WallChecker(Node):
         self.create_timer(0.5 if self.tags_on_walls else 2.0, self.publish_viewpoints, callback_group=slow)
         self.create_timer(10.0, self.report)
         self.vps = []   # (x, y, heading, rows, cols): kept until most of its walls are checked
-        self.floor_vps = []   # the same for the floor, with floor_first
+        self.floor_vps = []   # the ones to visit first: for the floor (floor_first), or dead ends (tags_on_walls)
 
     def on_tag_boxes(self, msg):
         """tag_mapper's confirmed boxes; their 'ids' labels read 'tags 1/2'."""
@@ -153,6 +156,7 @@ class WallChecker(Node):
         if self.tags_on_walls:
             self.wall_side = self.sides()
             self.wall_dir = self.directions()
+            self.dead = self.dead_ends()
         if self.floor_first:
             self.add_boxes()
         # A floor point stands for a crate's middle: a post must not hide half of its tag either
@@ -235,6 +239,21 @@ class WallChecker(Node):
         out = np.zeros((2, h, w))
         out[0, rows, cols], out[1, rows, cols] = ux * sign * straight, uy * sign * straight
         return out
+
+    def dead_ends(self):
+        """Cells in and around the middle of dead ends."""
+        res = self.info.resolution
+        out = np.zeros_like(self.blocks)
+        clear = (self.grid >= 0) & ~dilate(self.blocks, int(round(0.20 / res)))
+        rows, cols = (v[(v0 % 3 == 0) & (v1 % 3 == 0)] for v0, v1 in [np.nonzero(clear)] for v in (v0, v1))
+        a, d = np.linspace(0, 2 * math.pi, 48, endpoint=False), np.arange(res, DEAD_END, res) / res
+        r = np.clip(np.rint(rows[:, None, None] + np.sin(a)[:, None] * d).astype(int), 0, out.shape[0] - 1)
+        c = np.clip(np.rint(cols[:, None, None] + np.cos(a)[:, None] * d).astype(int), 0, out.shape[1] - 1)
+        is_open = ~self.blocks[r, c].any(axis=2)         # unknown counts as open
+        openings = (is_open & ~np.roll(is_open, 1, axis=1)).sum(axis=1)
+        dead = (openings == 1) & (is_open.mean(axis=1) < OPENING)
+        out[rows[dead], cols[dead]] = True
+        return dilate(out, int(round(0.25 / res)))
 
     def facing(self, rows, cols, dx, dy, d):
         """Looking along (dx, dy) (length d) at cells (rows, cols): floor, or a wall not too slanted."""
@@ -459,10 +478,14 @@ class WallChecker(Node):
         if self.floor_first:
             self.floor_vps = self.update_viewpoints(self.floor_vps, self.floor_mask & ~self.seen, MIN_FLOOR, self.wide)
             self.vps = self.update_viewpoints(self.vps, self.walls() & ~dilate(self.seen, SEEN_SLACK))
+        elif self.tags_on_walls:
+            todo = self.unchecked()
+            self.floor_vps = self.update_viewpoints(self.floor_vps, todo & self.dead)
+            self.vps = self.update_viewpoints(self.vps, todo & ~self.dead)
         else:
             self.vps = self.update_viewpoints(self.vps, self.unchecked())
-        # exploration_node leaves the ones with z > 0 until it can reach none of the others
-        later = 0.05 if self.floor_first else 0.0
+        # exploration_node leaves the ones with z > 0 until it has mapped, and can reach none of the others
+        later = 0.05
         for z, (x, y, h, _, _) in [(0.0, v) for v in self.floor_vps] + [(later, v) for v in self.vps]:
             p = Pose()
             p.position.z = z

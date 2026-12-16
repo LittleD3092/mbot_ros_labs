@@ -118,6 +118,7 @@ private:
     bool at_viewpoint_ = false;                    // current_goal_ is a wall viewpoint
     std::optional<rclcpp::Time> arrived_time_;     // reached it; waiting for the camera
     std::vector<geometry_msgs::msg::Pose2D> skipped_;
+    static constexpr double kDetour = 1.0;             // m to drive
     static constexpr double kViewpointDwellSec = 8.0;  // give up on a viewpoint after this
 
     static double dist(const geometry_msgs::msg::Pose2D& a, double x, double y)
@@ -142,12 +143,13 @@ private:
         return false;
     }
 
-    // Nearest viewpoint not skipped and reachable. Those with z > 0 only if there are no others.
-    std::optional<geometry_msgs::msg::Pose2D> nextViewpoint(const geometry_msgs::msg::Pose2D& robot, bool floor_only = false)
+    // Nearest viewpoint not skipped and reachable, less than `within` m to drive. Those with z > 0 only if there are no others.
+    std::optional<geometry_msgs::msg::Pose2D> nextViewpoint(const geometry_msgs::msg::Pose2D& robot, bool floor_only = false,
+                                                          double within = 1e9)
     {
         std::optional<geometry_msgs::msg::Pose2D> best;
         if (!viewpoints_) return best;
-        double best_d = 1e9;
+        double best_d = within;
         constexpr double kLater = 1e6;   // m, longer than any way
         // Nearest by driving distance (straight-line nearest can be behind a wall): one search
         const auto paths = frontier_explorer_.pathLengths(robot, dist_grid_);
@@ -397,6 +399,17 @@ private:
                 returnHome(viewpoints_ ? "All walls checked." : "Exploration done.");
             }
             return;
+        }
+
+        // Mapping, and a dead end close by the camera hasn't looked into (Event 2): now, not on a trip back later
+        if (!survey_priority_) {
+            if (auto v = nextViewpoint(robot_pose, true, kDetour)) {
+                current_goal_ = v;
+                at_viewpoint_ = true;
+                RCLCPP_INFO(this->get_logger(), "Close by: (%.2f, %.2f), facing %.0f deg", v->x, v->y, v->theta * 180.0 / M_PI);
+                publishGoal(*v);
+                return;
+            }
         }
 
         // Select the next frontier goal

@@ -6,6 +6,7 @@
 #
 #   sim/event2_sim.sh 2 [LAYOUT]     Level 1 (unless already done), then Level 2
 #   sim/event2_sim.sh 3 [LAYOUT]     Level 1 (unless already done), then Level 3
+# LAYOUT: a number, or photo: the competition's arena (sim/event2_photo.py)
 # Env: PAPERS=walls (default) papers with random IDs on the walls; PAPERS=sides boxes with one side
 #      showing (both: sim/wall_papers.py); PAPERS=boxes boxes with two IDs each;
 #      FRESH=1 explore again even if sim_runs/event2[_layoutN][_PAPERS] has a Level 1 map;
@@ -14,12 +15,14 @@ set -m   # own process groups, so the Level 1 launch can be stopped with SIGINT
 LEVEL=$1
 LAYOUT=$2
 PAPERS=${PAPERS:-walls}
+[ "$LAYOUT" = photo ] && PAPERS=boxes   # it has its own
 [ "$PAPERS" = boxes ] && PAPERS=
 OUT=sim_runs/event2${LAYOUT:+_layout$LAYOUT}${PAPERS:+_$PAPERS}
 mkdir -p "$OUT"
 
 if [ -n "$LAYOUT" ]; then
-  python3 sim/random_maze.py "$LAYOUT" "$OUT/arena" > "$OUT/arena.txt"
+  if [ "$LAYOUT" = photo ]; then python3 sim/event2_photo.py "$OUT/arena"
+  else python3 sim/random_maze.py "$LAYOUT" "$OUT/arena"; fi > "$OUT/arena.txt"
   read -r X0 Y0 TH0 <<< "$(grep '^start:' "$OUT/arena.txt" | sed 's/[a-z:=]//g')"
   WORLD=$OUT/arena/world.yaml BOXES=$OUT/arena/boxes.yaml
 else

@@ -35,6 +35,7 @@ sim-explore: sim-build
 # tag boxes and the simulated camera. RViz shows the boxes (tag faces green while the camera
 # reads them) and the camera's view. Ctrl-C to stop.
 #   make sim-e2l1               the real Event 2 arena (sim/worlds/event2) with 4 papers on the walls
+#   make sim-e2l1 LAYOUT=photo  the competition's arena, from a photo (also for sim-e2l2 and sim-e2l3)
 #   make sim-e2l1 LAYOUT=7      random layout 7 (sim/random_maze.py 7)
 #   make sim-e2l1 PAPERS=boxes  4 boxes with two IDs each (PAPERS=sides: with a tag on one side)
 PAPERS ?= walls
@@ -43,10 +44,10 @@ sim-e2l1: sim-build
 	$(SIM_DOCKER) --name $(CONTAINER) $(IMAGE) bash -c 'source install/setup.bash && \
 	  X=0.0 Y=0.0 TH=0.0 WORLD=sim/worlds/event2.yaml TAGS=sim/worlds/event2_boxes.yaml; \
 	  if [ -n "$(LAYOUT)" ]; then \
-	    read X Y TH <<< $$(python3 sim/random_maze.py $(LAYOUT) /tmp/arena | grep "^start:" | sed "s/[a-z:=]//g"); \
+	    read X Y TH <<< $$(python3 sim/$(if $(filter photo,$(LAYOUT)),event2_photo.py,random_maze.py $(LAYOUT)) /tmp/arena | grep "^start:" | sed "s/[a-z:=]//g"); \
 	    WORLD=/tmp/arena/world.yaml TAGS=/tmp/arena/boxes.yaml; \
 	  fi; \
-	  if [ "$(PAPERS)" != boxes ]; then \
+	  if [ "$(PAPERS)" != boxes ] && [ "$(LAYOUT)" != photo ]; then \
 	    python3 sim/wall_papers.py $$WORLD $$TAGS $(PAPERS) $$X $$Y $(or $(LAYOUT),0) > /tmp/papers.yaml || exit 1; \
 	    TAGS=/tmp/papers.yaml; \
 	  fi; \
