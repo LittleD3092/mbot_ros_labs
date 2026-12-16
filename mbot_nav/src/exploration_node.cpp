@@ -42,6 +42,7 @@ public:
         // Head home this long after the start whatever is left to do (0: never). Event 2 has a
         // 10 minute limit for exploring and returning.
         return_after_sec_ = this->declare_parameter<double>("return_after_sec", 0.0);
+        survey_priority_ = this->declare_parameter<bool>("survey_priority", false);
         // Places to look from before exploring: "x y deg, x y deg, ..." (map frame; Event 3: into each cell)
         std::istringstream places(this->declare_parameter<std::string>("look_first", ""));
         for (std::string place; std::getline(places, place, ',');) {
@@ -98,6 +99,8 @@ private:
     double goal_reached_threshold_ = 0.15;
 
     // Wall viewpoints (after the frontiers) and the time limit
+    bool survey_priority_ = false;
+    bool last_survey_ = false;
     double return_after_sec_ = 0.0;
     std::vector<geometry_msgs::msg::Pose2D> look_first_;       // still to do
     bool looking_ = false;                                     // current_goal_ is look_first_[0]
@@ -133,7 +136,7 @@ private:
     }
 
     // Nearest viewpoint not skipped and reachable. Those with z > 0 only if there are no others.
-    std::optional<geometry_msgs::msg::Pose2D> nextViewpoint(const geometry_msgs::msg::Pose2D& robot)
+    std::optional<geometry_msgs::msg::Pose2D> nextViewpoint(const geometry_msgs::msg::Pose2D& robot, bool floor_only = false)
     {
         std::optional<geometry_msgs::msg::Pose2D> best;
         if (!viewpoints_) return best;
@@ -144,6 +147,8 @@ private:
         std::vector<double> tight;   // with the fallback clearance, if needed
         const double res = dist_grid_.getResolution();
         for (const auto& p : viewpoints_->poses) {
+            if (floor_only && p.position.z > 0.0)
+                continue;
             geometry_msgs::msg::Pose2D v;
             v.x = p.position.x;
             v.y = p.position.y;
@@ -167,6 +172,18 @@ private:
             // Unreachable now: not skipped for good (it was, and with the robot in a tight spot every
             // viewpoint was at once: home with 45 left and a box unseen, sim arena 1)
             if (d < 0.0) continue;
+            if (survey_priority_) {
+                // Prefer normal-clearance routes and
+                // reduce unnecessary turning.
+                if (paths[gy * dist_grid_.getWidth() + gx] < 0.0)
+                    d += 0.75;
+            
+                d += 0.25 * std::abs(
+                    std::remainder(
+                        v.theta - robot.theta,
+                        2.0 * M_PI));
+            }
+            
             if (p.position.z > 0.0) d += kLater;
             if (d >= best_d) continue;
             best = v;
@@ -325,7 +342,26 @@ private:
             return;
         }
 
-        // Frontiers done: look at the walls the camera missed, then go home
+        // Interleave reachable floor surveys with mapping,
+        // but alternate with frontier selection so camera
+        // coverage cannot starve map expansion.
+        if (survey_priority_ &&
+            !frontiers_done_ &&
+            !last_survey_) {
+        
+            if (auto v = nextViewpoint(robot_pose, true)) {
+                current_goal_ = v;
+                at_viewpoint_ = true;
+                last_survey_ = true;
+                publishGoal(*v);
+                return;
+            }
+        }
+        
+        last_survey_ = false;
+        
+        // Frontiers done: look at the walls
+        // the camera missed, then go home
         if (frontiers_done_) {
             // A viewpoint trip can open new frontiers (e.g. a corridor seen from its mouth): explore
             // them first. shortcut: can go back and forth with a frontier that never clears;
