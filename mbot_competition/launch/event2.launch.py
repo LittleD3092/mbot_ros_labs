@@ -91,6 +91,7 @@ def generate_launch_description():
                           # head home after explore_time whatever is left: the 10 minutes
                           # cover the patrol too
                           'look_first': LaunchConfiguration('look_first'),
+                          'survey_priority': LaunchConfiguration('floor_first'),
                           'keep_walls': LaunchConfiguration('keep_walls'),
                           'return_after_sec': LaunchConfiguration('explore_time'),
                           'use_wall_map': 'true', 'stop_at_corners': 'true'}.items(),
