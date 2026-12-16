@@ -238,6 +238,69 @@ class CrateDock:
         finally:
             self.send()
 
+    def turn_to(self, heading, timeout=10.0):
+        """Turn on the spot to `heading` off the line into the face."""
+        end = time.monotonic() + timeout
+        try:
+            while rclpy.ok() and time.monotonic() < end:
+                rclpy.spin_once(self.node, timeout_sec=0.05)
+                e = self.error()
+                if e is None:
+                    continue
+                off = wrap(heading - e[2])
+                if abs(off) < 0.01:
+                    return True
+                self.send(0.0, math.copysign(max(0.15, min(TURN, 3.0 * abs(off))), off))
+            return False
+        finally:
+            self.send()
+
+    def see(self, sightings, timeout=5.0):
+        """Stand still and measure the face anew."""
+        self.last_stamp, self.sightings = self.node.get_clock().now().nanoseconds, 0
+        end = time.monotonic() + timeout
+        while rclpy.ok() and time.monotonic() < end and self.sightings < sightings:
+            rclpy.spin_once(self.node, timeout_sec=0.05)
+            self.look()
+        if self.sightings < sightings:
+            self.node.get_logger().error(f'{self.frame} not in view')
+        return self.sightings >= sightings
+
+    def slip_in(self, stop, turn_at, tries=5):
+        """From beside the line, where something stands on it: straight to the point on it `turn_at` m from the face,
+        turn there, and in. Not lined up there: out the way it came, and again to the corrected point."""
+        self.leg = None
+        if not self.see(8):
+            return False
+        for _ in range(tries):
+            e = self.error()
+            if e is None:
+                return False
+            self.leg = CrateDock(self.node, self.tf, self.cmd, 0)
+            self.leg.fork_right = 0.0
+            x, y, a = self.face
+            x += -turn_at * math.cos(a) - self.fork_right * math.sin(a)
+            y += -turn_at * math.sin(a) + self.fork_right * math.cos(a)
+            self.leg_heading, self.leg_length = math.atan2(-e[1], e[0] - turn_at), math.hypot(e[1], e[0] - turn_at)
+            self.leg.face = [x, y, wrap(a + self.leg_heading)]
+            if not (self.leg.turn_to(0.0) and self.leg.go_in(0.0) and self.turn_to(0.0) and self.see(8)):
+                return False
+            if self.run(stop, gate=turn_at + 0.02, tries=1):
+                return True
+            if not (self.turn_to(self.leg_heading) and self.leg.back_off(self.leg_length)):
+                return False
+        return False
+
+    def slip_out(self, turn_at, ahead):
+        """Back out to the turning point, and the way slip_in came: backwards, or turned around (ahead)."""
+        if not self.back_off(turn_at):
+            return False
+        if not ahead:
+            return self.turn_to(self.leg_heading) and self.leg.back_off(self.leg_length)
+        x, y, a = self.leg.face
+        self.leg.face = [x - self.leg_length * math.cos(a), y - self.leg_length * math.sin(a), wrap(a + math.pi)]
+        return self.leg.turn_to(0.0) and self.leg.go_in(0.0)
+
     def fork(self, service, timeout=15.0):
         client = self.node.create_client(Trigger, service)
         if not client.wait_for_service(timeout_sec=35.0):     # at launch it may still be asking its servo

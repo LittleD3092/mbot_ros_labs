@@ -122,6 +122,33 @@ def carried_through(gap):
 assert [carried_through(g) for g in (26, 19, 17)] == [CARRY_EXTRA, 0.06, FORK_EXTRA]
 print('doorway self-check OK')
 
+# Nothing but the time ends a run early: not a failed fork command, an error with one crate, or no room anywhere
+def run_with(events):
+    """The crates it tried, and whether all were placed. events: what happens to each try in turn, then 'ok'."""
+    tried, forks = [], iter([False])
+    w = Warehouse.__new__(Warehouse)
+
+    def pick(odd, anyway):
+        tried.append((odd, anyway))
+        what = events.pop(0) if events else 'ok'
+        if what == 'error':
+            raise KeyError('a TF hiccup')
+        return 'ok' if what == 'tight' and anyway else 'blocked' if what == 'tight' else what
+    w.__dict__.update(
+        problems=[], log=SimpleNamespace(**{k: (lambda *_: None) for k in ('info', 'warn', 'error')}), place='stack', carrying=False, walls=1,
+        crates={'green': {1: (0, 0, 0), 3: (0, 1, 0)}, 'red': {1: (2, 0, 0), 3: (1, 0, 0)}}, obstacles={('green', 1): 0, ('green', 3): 0},
+        m=SimpleNamespace(recover_localization=lambda: True, _capture_start=lambda: True, _spin_wait=lambda *_: True,
+                          cmd_pub=SimpleNamespace(publish=lambda _: None)),
+        fork=lambda _: next(forks, True), publish_map=lambda: None, next_up=lambda todo: todo[0], pick=pick,
+        put=lambda odd, others: ('placed', (2, 0, 0)))
+    return w.run(), tried
+
+
+assert run_with([]) == (True, [(1, False), (3, False)])
+assert run_with(['error', 'ok', 'failed']) == (True, [(1, False), (3, False), (1, False), (1, False)])
+assert run_with(['tight'] * 3) == (True, [(1, False), (3, False), (1, True), (3, False)])
+print('never give up self-check OK')
+
 # The sim's random start: in the red area, off the boxes, and not always the same
 for layout in range(8):
     if layout:

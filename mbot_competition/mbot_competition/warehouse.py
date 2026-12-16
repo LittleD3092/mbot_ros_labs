@@ -28,7 +28,7 @@ from geometry_msgs.msg import Twist
 from nav_msgs.msg import OccupancyGrid
 from rclpy.qos import DurabilityPolicy, QoSProfile
 
-from mbot_competition.crate_dock import LOOSE, ODOM, CrateDock, wrap
+from mbot_competition.crate_dock import LOOSE, ODOM, TIPS, CrateDock, wrap
 from mbot_competition.wall_checker import dilate
 
 HALF = 0.05                       # m, half a crate
@@ -42,7 +42,11 @@ ROOM = (0.13, 0.11)               # m: free around a spot on the grown map: the 
 RUN_ROOM = 0.14                   # m, robot's path to another crate's middle: half of each (0.125) and the map's error
 CLOSE = 0.45                      # m: green crates with their middles this close: the safer one to pick up goes first
 RESEAT = 0.03                     # m: how far to drive into the crate set down to push it back on the fork (it slid up to 17 mm)
+TURN_AT = (0.24, 0.22, 0.20, 0.18, 0.17)   # m from the face: where to turn into it when coming from beside; the tips are at 0.16
+RUN_TIME = 600.0                  # s: keeps trying the crates that failed until then
 BODY_ROOM = 0.11                  # m, robot's centre to a wall beside it at a crate: its body and 1 cm
+LINE_UP = 0.34                    # m from the face: the straight way has to be free from there, to back up and line up again
+LAST_ROOM = 0.08                  # m: the same if there's no other way: a back corner (0.12 m) may push a wall 4 cm, they are loose
 ANY_SIDE = (0.0, math.pi, math.pi / 2, -math.pi / 2)
 TOUCH_FROM = (0.50, 0.45, 0.40)   # m from the red face: closer, the crate on the fork hides its tag (stacking carries higher)
 
@@ -295,6 +299,15 @@ class Warehouse:
                 t.translation.y + math.sin(yaw) * fx + math.cos(yaw) * fy)
         return CrateDock(self.m, self.m.tf_buffer, self.m.cmd_pub, tag, dist, near)
 
+    def seen_at(self, dock, side):
+        """Where the crate is (x, y, direction its odd side faces), from the side the dock has measured."""
+        t = self.m.tf_buffer.lookup_transform(self.m.map_frame, ODOM, rclpy.time.Time()).transform
+        yaw = 2 * math.atan2(t.rotation.z, t.rotation.w)
+        x, y, into = dock.face
+        x, y = x + HALF * math.cos(into), y + HALF * math.sin(into)
+        return (t.translation.x + math.cos(yaw) * x - math.sin(yaw) * y,
+                t.translation.y + math.sin(yaw) * x + math.cos(yaw) * y, wrap(into + yaw + math.pi - side))
+
     def put_down_here(self):
         """Give up carrying: set the crate down where the robot stands and back away from it."""
         p = self.m._current_pose()
@@ -316,6 +329,52 @@ class Warehouse:
         return [s for s in self.spots(crate, (0.0, math.pi), (0.40, 0.35, 0.30, 0.26))
                 if self.run_up(crate, s, others) >= RUN_ROOM]
 
+    def line_free(self, crate, side, until, body=BODY_ROOM):
+        """Whether the walls leave the body room on the straight way in, from `until` m from the face."""
+        wx, wy = self.wall_cells()
+        a = crate[2] + side
+        return all(np.min(np.hypot(wx - crate[0] - (HALF + d) * math.cos(a), wy - crate[1] - (HALF + d) * math.sin(a)),
+                          initial=math.inf) >= body for d in np.linspace(PICK_STOP, until, 8))
+
+    def side_ways(self, odd):
+        """Ways to a green crate with something on the straight way in (robot, 2026-12-16: the post at the end of a wall):
+        (x, y, yaw, where to turn into it, side, whether to turn around to leave), the least sideways first.
+        Touching nothing if possible, else pushing a wall a little."""
+        return self.ways_with(odd, BODY_ROOM) or self.ways_with(odd, LAST_ROOM)
+
+    def ways_with(self, odd, body, anyway=False):
+        crate, others = self.crates['green'][odd], [c for k, c in self.obstacles.items() if k != ('green', odd) and not anyway]
+        (wx, wy), out = self.wall_cells(), []
+        room = lambda px, py: float(np.min(np.hypot(wx - px, wy - py), initial=math.inf))
+        for turn_at, side in ((d, side) for d in TURN_AT for side in (0.0, math.pi)):
+            a = wrap(crate[2] + side)
+            c, s = math.cos(a), math.sin(a)
+            at = lambda d, off: (crate[0] + (HALF + d) * c - off * s, crate[1] + (HALF + d) * s + off * c)
+            if (out and out[0][1][3] != turn_at) or not self.line_free(crate, side, turn_at, body):
+                continue                         # the furthest from the crate that works
+            tx, ty = at(turn_at, 0.0)
+            for d in (0.45, 0.40, 0.35, 0.30):
+                for off in (0.09, -0.09, 0.12, -0.12, 0.15, -0.15, 0.18, -0.18):
+                    x, y = at(d, off)
+                    if not self.m._room_at(x, y, ROOM[-1]) or self.wall_between(x, y, *at(0.02, 0.0)):
+                        continue
+                    leg, into = math.atan2(ty - y, tx - x), wrap(a + math.pi)
+                    way = [(x + (tx - x) * i / 8, y + (ty - y) * i / 8) for i in range(9)]
+                    if min(room(*p) for p in way) < body or way_room(x, y, tx, ty, others) < RUN_ROOM:
+                        continue
+
+                    def turns(to, reach, half):
+                        """Whether what is `reach` m ahead and `half` m to both sides can turn there from `into`."""
+                        sweep = [(tx + reach * math.cos(h) - w * math.sin(h), ty + reach * math.sin(h) + w * math.cos(h))
+                                 for h in (into + wrap(to - into) * i / 12 for i in range(13)) for w in (-half, 0.0, half)]
+                        return all(room(*p) >= 0.02 and all(math.dist(p, o[:2]) >= 0.08 for o in others) for p in sweep)
+                    # The fork's tips on the way in, and the crate on it on the way out: its far corners
+                    ahead = not turns(leg, 0.19, HALF)
+                    if turns(leg, TIPS, 0.03) and (not ahead or turns(leg + math.pi, 0.19, HALF)):
+                        fx, fy = at(0.0, 0.0)
+                        out.append((abs(off) / d, (x, y, math.atan2(fy - y, fx - x), turn_at, side, ahead)))
+        return [w for _, w in sorted(out)]
+
     def next_up(self, todo):
         """todo's first, unless picking up a green crate close to it keeps further from it than the other way round."""
         green, spots = self.crates['green'], {}
@@ -326,19 +385,47 @@ class Warehouse:
 
         def room(i, j):
             if i not in spots:
-                spots[i] = self.pick_spots(i)
+                spots[i] = self.pick_spots(i) or self.side_ways(i)
             return self.run_up(green[i], spots[i][0], [green[j]]) if spots[i] else -1.0
         return safer_first(todo, close, room)
 
-    def pick(self, odd):
-        """'ok', 'blocked' (no room in front of it now) or 'failed'."""
-        crate, spots = self.crates['green'][odd], self.pick_spots(odd)
-        if not spots:
+    def pick(self, odd, anyway=False):
+        """'ok', 'blocked' (no room in front of it now) or 'failed'. anyway: even if it pushes a crate or a wall."""
+        # First the straight ways with room to line up, and to back up for it
+        spots = self.pick_spots(odd)
+        ways = ([(s, False) for s in spots if self.line_free(self.crates['green'][odd], s[4], LINE_UP)][:3]
+                or [(s, True) for s in self.side_ways(odd)[:2]]
+                or [(s, False) for s in spots[:3]])
+        if not ways and anyway:
+            ways = ([(s, True) for s in self.ways_with(odd, 0.05, anyway)[:2]]
+                    + [(s, False) for s in self.spots(self.crates['green'][odd], (0.0, math.pi), (0.40, 0.35, 0.30, 0.26))[:2]])
+        if not ways:
             return 'blocked'
-        for x, y, yaw, d, side in spots[:3]:
+        measured = anyway
+        while ways:
+            (x, y, yaw, d, side, *ahead), beside = ways.pop(0)
             if not self.drive(x, y, yaw):
                 continue
+            crate = self.crates['green'][odd]
             dock = self.dock_to(odd, crate, side, d)
+            if not measured and dock.see(8):     # the survey is a few degrees and cm off: too much beside a post
+                measured = True
+                crate = self.crates['green'][odd] = self.obstacles[('green', odd)] = self.seen_at(dock, side)
+                if not self.line_free(crate, side, LINE_UP):
+                    around = self.side_ways(odd)
+                    if around or not self.line_free(crate, side, 0.20, LAST_ROOM):    # straight in would hit the wall
+                        ways = [(s, True) for s in around[:2]]
+                        continue
+            if beside:
+                self.log.info(f'Crate {odd}: a wall on the straight way in, turning into it {d * 100:.0f} cm from its face')
+                if (self.fork('/forklift/lower') and dock.slip_in(PICK_STOP, d) and self.fork(self.up)
+                        and dock.slip_out(d, *ahead)):
+                    if not dock.still_there():
+                        dock.leg.back_off(dock.leg.error()[0] + self.back_to_turn(odd, 0.0), further=True)
+                        return 'ok'
+                    self.log.warn(f'Crate {odd} is still on the floor')
+                self.fork('/forklift/lower')
+                continue
             if dock.pick(PICK_STOP, self.up):
                 if dock.still_there():
                     self.log.warn(f'Crate {odd} is still on the floor')
@@ -422,11 +509,15 @@ class Warehouse:
             tag = odd if side in (0.0, math.pi) else odd + 1
             dock = self.dock_to(tag, red, side, d)
             if stack:
-                if dock.run(PICK_STOP, allowed=LOOSE) and self.fork('/forklift/release'):
-                    dock.face_ahead(PICK_STOP)       # straight out: along the red one's line would drag the crate
-                    dock.back_off(d)
-                    self.fork('/forklift/lower')
-                    return 'placed', red
+                # Not that tag: it was turned since the mapping run, so the pair's other one (any side will do)
+                for dock in (dock, self.dock_to(2 * odd + 1 - tag, red, side, d)):
+                    if dock.run(PICK_STOP, allowed=LOOSE) and self.fork('/forklift/release'):
+                        dock.face_ahead(PICK_STOP)   # straight out: along the red one's line would drag the crate
+                        dock.back_off(d)
+                        self.fork('/forklift/lower')
+                        return 'placed', red
+                    if dock.face:
+                        break
             elif dock.run(TOUCH_STOP, gate=0.26) and self.fork('/forklift/lower'):
                 dock.back_off(d)
                 return 'placed', self.beside(red, side)
@@ -435,6 +526,21 @@ class Warehouse:
             self.fork(self.up)
         self.log.error(f'Could not place crate {odd} (no room in front of the red one, or not lined up): setting it down')
         return 'failed', self.put_down_here()
+
+    def move(self, odd, others, anyway):
+        """Pick up a crate and place it: ('placed', 'blocked' or 'failed', where it is now)."""
+        try:
+            result = self.pick(odd, anyway)
+            if result != 'ok':
+                return result, self.crates['green'][odd]
+            del self.obstacles[('green', odd)]
+            self.carrying = True
+            self.publish_map()
+            return self.put(odd, others)
+        except Exception as e:                   # one crate's trouble must not end the run for the others
+            self.m.cmd_pub.publish(Twist())
+            self.log.error(f'Crate {odd}: {type(e).__name__}: {e}')
+            return 'failed', self.put_down_here() if self.carrying else self.crates['green'][odd]
 
     # ----------------------------------------------------------------- run
     def run(self):
@@ -449,37 +555,37 @@ class Warehouse:
         # The arena looks nearly the same turned by 180 deg: the lidar alone often can't tell where it is
         if not self.m.recover_localization() or not self.m._capture_start() or not self.m._spin_wait(lambda: self.walls is not None, 10, '/map'):
             return False
-        if not self.fork('/forklift/lower'):     # nothing works without the fork: say so before driving
-            return False
-        start, left, placed, blocked = time.monotonic(), {i: 2 for i in todo}, 0, 0
-        while todo and blocked < len(todo):
-            odd = self.next_up(todo)
+        start, pairs, placed, blocked, anyway = time.monotonic(), len(todo), 0, 0, False
+        while not self.fork('/forklift/lower'):  # nothing works without the fork
+            if time.monotonic() - start > RUN_TIME:
+                return False
+            time.sleep(1.0)
+        # Giving up scores nothing: none has room, then try anyway; one failed, then again after the others
+        while todo and time.monotonic() - start < RUN_TIME:
+            if blocked == len(todo):
+                if anyway:
+                    break                        # not even a place to stand
+                blocked, anyway = 0, True
+            odd = self.next_up(todo[:len(todo) - blocked])      # the blocked ones are at the end
             todo.remove(odd)
             self.log.info(f'Crate {odd}: picking up the green one')
-            result = self.pick(odd)
+            result, pose = self.move(odd, todo, anyway)
             if result == 'blocked':              # e.g. another crate in front: that one first
                 self.log.info(f'Crate {odd}: no room in front of it now, later')
                 todo.append(odd)
                 blocked += 1
                 continue
-            blocked = 0
-            if result == 'ok':
-                del self.obstacles[('green', odd)]
-                self.carrying = True
-                self.publish_map()
-                result, pose = self.put(odd, todo)
-                self.carrying = False
-                self.crates['green'][odd] = self.obstacles[('green', odd)] = pose
-                self.publish_map()
+            blocked, anyway = 0, False
+            self.carrying = False
+            self.crates['green'][odd] = self.obstacles[('green', odd)] = pose
+            self.publish_map()
             if result == 'placed':
                 placed += 1
                 self.log.info(f'Crate {odd}: placed ({self.place}), {time.monotonic() - start:.0f} s so far')
             else:
-                left[odd] -= 1
-                self.log.warn(f'Crate {odd}: failed' + (', trying again later' if left[odd] else ', giving up'))
-                if left[odd]:
-                    todo.append(odd)
+                self.log.warn(f'Crate {odd}: failed, trying again later')
+                todo.append(odd)
         for odd in todo:
-            self.log.error(f'Crate {odd}: never had room in front of it')
-        self.log.info(f'{placed} of {len(left)} crates placed ({self.place})')
-        return placed == len(left)
+            self.log.error(f'Crate {odd}: not placed')
+        self.log.info(f'{placed} of {pairs} crates placed ({self.place})')
+        return placed == pairs
