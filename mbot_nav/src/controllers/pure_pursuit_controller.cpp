@@ -1,6 +1,7 @@
 #include "controllers/pure_pursuit_controller.hpp"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 void PurePursuitController::setPlan(
     const std::vector<geometry_msgs::msg::Pose2D>& waypoints,
@@ -102,6 +103,9 @@ geometry_msgs::msg::Twist PurePursuitController::pursue(double x, double y, doub
     // Slower when not facing the path, and slow down for the final goal (1 m/s per m left)
     double v = linear_speed * std::cos(alpha);
     v = std::min(v, std::max(0.05, goal_dist));
+    // A corner counts as reached 2 cm short (findLookaheadPoint)
+    if (stop_at_corners && corner_decel > 0.0)
+        v = std::min(v, std::max(0.05, std::sqrt(2.0 * corner_decel * std::max(0.0, distanceToCorner(x, y) - 0.02))));
     double w = v * curvature;
 
     // If that turns faster than the limit, slow down instead, so the robot stays on the
@@ -114,6 +118,25 @@ geometry_msgs::msg::Twist PurePursuitController::pursue(double x, double y, doub
     cmd.linear.x = v;
     cmd.angular.z = w;
     return cmd;
+}
+
+bool PurePursuitController::isSharp(const geometry_msgs::msg::Pose2D& before, const geometry_msgs::msg::Pose2D& at,
+                                    const geometry_msgs::msg::Pose2D& after, double angle)
+{
+    return std::hypot(at.x - before.x, at.y - before.y) >= 0.01 && std::hypot(after.x - at.x, after.y - at.y) >= 0.01 &&
+           std::fabs(wrapToPi(std::atan2(after.y - at.y, after.x - at.x) -
+                              std::atan2(at.y - before.y, at.x - before.x))) > angle;
+}
+
+double PurePursuitController::distanceToCorner(double x, double y) const
+{
+    double dist = 0.0;
+    for (size_t i = 0; i + 1 < path_.size(); ++i) {
+        dist += i ? std::hypot(path_[i].x - path_[i - 1].x, path_[i].y - path_[i - 1].y)
+                  : std::hypot(path_[0].x - x, path_[0].y - y);
+        if (isSharp(i ? path_[i - 1] : seg_start_, path_[i], path_[i + 1], turn_in_place_angle)) return dist;
+    }
+    return std::numeric_limits<double>::infinity();
 }
 
 bool PurePursuitController::findLookaheadPoint(
@@ -169,7 +192,7 @@ bool PurePursuitController::findLookaheadPoint(
     // circle around the robot), so at a corner the point goes around it, which keeps the
     // corner cutting small.
     double remaining = lookahead_distance;
-    double px = seg_start_.x, py = seg_start_.y;   // the waypoint before p
+    auto before = seg_start_;   // the waypoint before p
     for (size_t i = 0; i < path_.size(); ++i) {
         const auto& p = path_[i];
         const double seg = std::hypot(p.x - ax, p.y - ay);
@@ -181,10 +204,7 @@ bool PurePursuitController::findLookaheadPoint(
         // stop_at_corners: the point stays at a sharp corner, so the robot drives to it and turns
         // there instead of curving in early (with the 0.15 m lookahead it was still 23 deg off
         // the new segment 5 cm past a 65 deg corner)
-        if (stop_at_corners && i + 1 < path_.size() && std::hypot(p.x - px, p.y - py) >= 0.01 &&
-            std::hypot(path_[i + 1].x - p.x, path_[i + 1].y - p.y) >= 0.01 &&
-            std::fabs(wrapToPi(std::atan2(path_[i + 1].y - p.y, path_[i + 1].x - p.x) -
-                               std::atan2(p.y - py, p.x - px))) > turn_in_place_angle) {
+        if (stop_at_corners && i + 1 < path_.size() && isSharp(before, p, path_[i + 1], turn_in_place_angle)) {
             target_x = p.x;
             target_y = p.y;
             return true;
@@ -192,8 +212,7 @@ bool PurePursuitController::findLookaheadPoint(
         remaining -= seg;
         ax = p.x;
         ay = p.y;
-        px = p.x;
-        py = p.y;
+        before = p;
     }
 
     // Less than lookahead_distance of path left: steer to the goal

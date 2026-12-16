@@ -65,11 +65,20 @@ assert turning_spot(0.31, 1.98, math.radians(-146), bx, by, [(px, py, 0.0)], for
 print('turning spot self-check OK')
 
 # The run-up to one crate past another (layout 29: crate 7 was turned 60 deg on the way to crate 3)
-from mbot_competition.warehouse import near_way
-assert near_way(0.37, 0.57, -0.03, 0.50, [(0.06, 0.62, 0.0)])            # beside the way: would be pushed
-assert not near_way(0.37, 0.57, -0.03, 0.50, [(0.06, 0.70, 0.0)])        # further off: fine
-assert not near_way(0.37, 0.57, -0.03, 0.50, [(-0.25, 0.48, 0.0)])       # behind the crate to pick up: fine
+from mbot_competition.warehouse import RUN_ROOM, safer_first, way_room
+assert way_room(0.37, 0.57, -0.03, 0.50, [(0.06, 0.62, 0.0)]) < RUN_ROOM            # beside the way: would be pushed
+assert way_room(0.37, 0.57, -0.03, 0.50, [(0.06, 0.70, 0.0)]) >= RUN_ROOM        # further off: fine
+assert way_room(0.37, 0.57, -0.03, 0.50, [(-0.25, 0.48, 0.0)]) >= RUN_ROOM       # behind the crate to pick up: fine
 print('run-up self-check OK')
+
+# Robot, 2026-12-16: 1/2 went first and 3/4 beside it was hit. Only crates close together change the order
+rooms = {(1, 3): 0.19, (3, 1): 0.38}
+pick_first = lambda todo, near: safer_first(todo, lambda i, j: {i, j} in near, lambda i, j: rooms.get((i, j), 0.0))
+assert pick_first([1, 5, 3, 7], [{1, 3}]) == 3 and pick_first([3, 1, 5, 7], [{1, 3}]) == 3
+assert pick_first([1, 5, 3, 7], []) == 1 and pick_first([5, 1, 3, 7], [{1, 3}]) == 5
+rooms = {(1, 3): 0.1, (3, 1): 0.2, (3, 5): 0.1, (5, 3): 0.2, (5, 1): 0.1, (1, 5): 0.2}      # each safer than the next: it must end
+assert pick_first([1, 3, 5], [{1, 3}, {3, 5}, {1, 5}]) in (1, 3, 5)
+print('pick order self-check OK')
 
 # The real arena, 2026-12-15: crate 7 beside the end of a wall. Coming from the west the robot hit that post
 from mbot_competition.warehouse import tight

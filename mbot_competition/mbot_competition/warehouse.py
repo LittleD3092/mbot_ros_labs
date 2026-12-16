@@ -40,6 +40,7 @@ PICK_STOP = 0.09                  # m, robot centre to the crate's face with the
 TOUCH_STOP = PICK_STOP + 2 * HALF - 0.007
 ROOM = (0.13, 0.11)               # m: free around a spot on the grown map: the planner's clearance, then its fallback
 RUN_ROOM = 0.14                   # m, robot's path to another crate's middle: half of each (0.125) and the map's error
+CLOSE = 0.45                      # m: green crates with their middles this close: the safer one to pick up goes first
 BODY_ROOM = 0.11                  # m, robot's centre to a wall beside it at a crate: its body and 1 cm
 ANY_SIDE = (0.0, math.pi, math.pi / 2, -math.pi / 2)
 TOUCH_FROM = (0.50, 0.45, 0.40)   # m from the red face: closer, the crate on the fork hides its tag (stacking carries higher)
@@ -106,14 +107,23 @@ def check_survey():
     return 1 if problems + missing else 0
 
 
-def near_way(x0, y0, x1, y1, crates):
-    """A crate closer than RUN_ROOM to the straight way: driving it would push that crate."""
-    dx, dy = x1 - x0, y1 - y0
+def way_room(x0, y0, x1, y1, crates):
+    """m from the straight way to the nearest crate's middle. Under RUN_ROOM: driving it would push that crate."""
+    dx, dy, room = x1 - x0, y1 - y0, math.inf
     for c in crates:
         t = max(0.0, min(1.0, ((c[0] - x0) * dx + (c[1] - y0) * dy) / (dx * dx + dy * dy)))
-        if math.hypot(c[0] - x0 - t * dx, c[1] - y0 - t * dy) < RUN_ROOM:
-            return True
-    return False
+        room = min(room, math.hypot(c[0] - x0 - t * dx, c[1] - y0 - t * dy))
+    return room
+
+
+def safer_first(todo, close, room):
+    """The next crate to pick up: the first in `todo`, unless one close to it can be picked up with more room.
+    close(i, j): whether two crates are; room(i, j): how far picking up i stays from j."""
+    i, seen = todo[0], set()
+    while i not in seen:
+        seen.add(i)
+        i = next((j for j in todo if j not in seen and close(i, j) and room(j, i) > room(i, j)), i)
+    return i
 
 
 def reachable(blocked, start):
@@ -294,12 +304,34 @@ class Warehouse:
         d = PICK_STOP + HALF
         return p['x'] + d * math.cos(p['yaw']), p['y'] + d * math.sin(p['yaw']), wrap(p['yaw'] + math.pi)
 
+    def run_up(self, crate, spot, others):
+        """way_room of the run-up from this spot to a green crate."""
+        end = HALF + PICK_STOP
+        return way_room(spot[0], spot[1], crate[0] - end * math.cos(spot[2]), crate[1] - end * math.sin(spot[2]), others)
+
+    def pick_spots(self, odd):
+        """Where to pick this green crate up from, best first: no other crate in the way."""
+        crate, others = self.crates['green'][odd], [c for k, c in self.obstacles.items() if k != ('green', odd)]
+        return [s for s in self.spots(crate, (0.0, math.pi), (0.40, 0.35, 0.30, 0.26))
+                if self.run_up(crate, s, others) >= RUN_ROOM]
+
+    def next_up(self, todo):
+        """todo's first, unless picking up a green crate close to it keeps further from it than the other way round."""
+        green, spots = self.crates['green'], {}
+
+        def close(i, j):
+            a, b = green[i], green[j]
+            return math.dist(a[:2], b[:2]) < CLOSE and not self.wall_between(a[0], a[1], b[0], b[1])
+
+        def room(i, j):
+            if i not in spots:
+                spots[i] = self.pick_spots(i)
+            return self.run_up(green[i], spots[i][0], [green[j]]) if spots[i] else -1.0
+        return safer_first(todo, close, room)
+
     def pick(self, odd):
         """'ok', 'blocked' (no room in front of it now) or 'failed'."""
-        crate = self.crates['green'][odd]
-        others, end = [c for k, c in self.obstacles.items() if k != ('green', odd)], HALF + PICK_STOP
-        spots = [s for s in self.spots(crate, (0.0, math.pi), (0.40, 0.35, 0.30, 0.26))
-                 if not near_way(s[0], s[1], crate[0] - end * math.cos(s[2]), crate[1] - end * math.sin(s[2]), others)]
+        crate, spots = self.crates['green'][odd], self.pick_spots(odd)
         if not spots:
             return 'blocked'
         for x, y, yaw, d, side in spots[:3]:
@@ -404,7 +436,8 @@ class Warehouse:
             return False
         start, left, placed, blocked = time.monotonic(), {i: 2 for i in todo}, 0, 0
         while todo and blocked < len(todo):
-            odd = todo.pop(0)
+            odd = self.next_up(todo)
+            todo.remove(odd)
             self.log.info(f'Crate {odd}: picking up the green one')
             result = self.pick(odd)
             if result == 'blocked':              # e.g. another crate in front: that one first

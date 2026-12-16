@@ -37,6 +37,7 @@ public:
             // Event 1's robot-tuned run is unchanged; launch files that turn it on remap /map
             // to the planner's map (/map_nav in Event 2: walls plus tag boxes).
             controller_.stop_at_corners = declare_parameter<bool>("stop_at_corners", false);
+            controller_.corner_decel = declare_parameter<double>("corner_decel", 0.0);   // Event 3 sets it
             if (declare_parameter<bool>("use_wall_map", false)) {
                 map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
                     "/map", rclcpp::QoS(rclcpp::KeepLast(1)).transient_local().reliable(),

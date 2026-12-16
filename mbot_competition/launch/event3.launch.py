@@ -12,7 +12,7 @@ from launch.actions import (
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
-from launch_ros.actions import Node, SetRemap
+from launch_ros.actions import Node, SetParameter, SetRemap
 from launch_ros.substitutions import FindPackageShare
 
 
@@ -52,6 +52,7 @@ def generate_launch_description():
     navigation = GroupAction([
         SetRemap('/scan', '/scan_filtered'),
         SetRemap('/cmd_vel', '/cmd_vel_nav'),
+        SetParameter('corner_decel', 0.2),     # controller_node: brake gently, the crate slid off the fork
         navigation,
     ])
     scan_filter = Node(package='mbot_competition', executable='scan_filter', name='scan_filter', output='screen')
