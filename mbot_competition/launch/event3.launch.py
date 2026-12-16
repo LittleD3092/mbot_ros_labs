@@ -12,7 +12,7 @@ from launch.actions import (
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
-from launch_ros.actions import Node, SetRemap
+from launch_ros.actions import Node, SetParameter, SetRemap
 from launch_ros.substitutions import FindPackageShare
 
 
@@ -52,6 +52,7 @@ def generate_launch_description():
     navigation = GroupAction([
         SetRemap('/scan', '/scan_filtered'),
         SetRemap('/cmd_vel', '/cmd_vel_nav'),
+        SetParameter('corner_decel', 0.2),     # controller_node: brake gently, the crate slid off the fork
         navigation,
     ])
     scan_filter = Node(package='mbot_competition', executable='scan_filter', name='scan_filter', output='screen')
@@ -84,6 +85,7 @@ def generate_launch_description():
             'config': config,
             'mode': 'event3_warehouse',
             'place': LaunchConfiguration('place'),
+            'reseat': LaunchConfiguration('reseat'),
             'tag_positions_file': LaunchConfiguration('crates_file'),
         }],
     )
@@ -134,6 +136,11 @@ def generate_launch_description():
             'place',
             default_value='',
             description='stack (100 points a pair) | touch (50); empty: event3.place in the config',
+        ),
+        DeclareLaunchArgument(
+            'reseat',
+            default_value='true',
+            description='before stacking, set the crate down and push it back on the fork (~15 s a crate); false: not',
         ),
         DeclareLaunchArgument(
             'start_foxglove',

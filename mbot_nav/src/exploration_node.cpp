@@ -43,6 +43,11 @@ public:
         // 10 minute limit for exploring and returning.
         return_after_sec_ = this->declare_parameter<double>("return_after_sec", 0.0);
         survey_priority_ = this->declare_parameter<bool>("survey_priority", false);
+        // The goals come from RViz (2D Goal Pose): only go home, once every tag is seen or the time is up
+        manual_goals_ = this->declare_parameter<bool>("manual_goals", false);
+        found_sub_ = this->create_subscription<std_msgs::msg::Bool>(
+            "/all_tags_found", rclcpp::QoS(1).transient_local(),
+            [this](const std_msgs::msg::Bool::SharedPtr msg) { all_found_ = msg->data; });
         // Places to look from before exploring: "x y deg, x y deg, ..." (map frame; Event 3: into each cell)
         std::istringstream places(this->declare_parameter<std::string>("look_first", ""));
         for (std::string place; std::getline(places, place, ',');) {
@@ -70,6 +75,8 @@ private:
     rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
     rclcpp::Subscription<geometry_msgs::msg::PoseArray>::SharedPtr viewpoint_sub_;
     geometry_msgs::msg::PoseArray::SharedPtr viewpoints_;
+    rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr found_sub_;
+    bool manual_goals_ = false, all_found_ = false;
 
     // Timer for periodic frontier selection
     rclcpp::TimerBase::SharedPtr timer_;
@@ -111,6 +118,7 @@ private:
     bool at_viewpoint_ = false;                    // current_goal_ is a wall viewpoint
     std::optional<rclcpp::Time> arrived_time_;     // reached it; waiting for the camera
     std::vector<geometry_msgs::msg::Pose2D> skipped_;
+    static constexpr double kDetour = 1.0;             // m to drive
     static constexpr double kViewpointDwellSec = 8.0;  // give up on a viewpoint after this
 
     static double dist(const geometry_msgs::msg::Pose2D& a, double x, double y)
@@ -135,12 +143,13 @@ private:
         return false;
     }
 
-    // Nearest viewpoint not skipped and reachable. Those with z > 0 only if there are no others.
-    std::optional<geometry_msgs::msg::Pose2D> nextViewpoint(const geometry_msgs::msg::Pose2D& robot, bool floor_only = false)
+    // Nearest viewpoint not skipped and reachable, less than `within` m to drive. Those with z > 0 only if there are no others.
+    std::optional<geometry_msgs::msg::Pose2D> nextViewpoint(const geometry_msgs::msg::Pose2D& robot, bool floor_only = false,
+                                                          double within = 1e9)
     {
         std::optional<geometry_msgs::msg::Pose2D> best;
         if (!viewpoints_) return best;
-        double best_d = 1e9;
+        double best_d = within;
         constexpr double kLater = 1e6;   // m, longer than any way
         // Nearest by driving distance (straight-line nearest can be behind a wall): one search
         const auto paths = frontier_explorer_.pathLengths(robot, dist_grid_);
@@ -277,6 +286,11 @@ private:
             return;
         }
 
+        if (!is_returning_ && manual_goals_) {
+            if (all_found_) returnHome("All tags seen.");
+            return;
+        }
+
         if (!is_returning_ && lookFirst(robot_pose)) return;
 
         // A wall viewpoint is done once wall_checker drops it (the camera saw its walls).
@@ -385,6 +399,17 @@ private:
                 returnHome(viewpoints_ ? "All walls checked." : "Exploration done.");
             }
             return;
+        }
+
+        // Mapping, and a dead end close by the camera hasn't looked into (Event 2): now, not on a trip back later
+        if (!survey_priority_) {
+            if (auto v = nextViewpoint(robot_pose, true, kDetour)) {
+                current_goal_ = v;
+                at_viewpoint_ = true;
+                RCLCPP_INFO(this->get_logger(), "Close by: (%.2f, %.2f), facing %.0f deg", v->x, v->y, v->theta * 180.0 / M_PI);
+                publishGoal(*v);
+                return;
+            }
         }
 
         // Select the next frontier goal

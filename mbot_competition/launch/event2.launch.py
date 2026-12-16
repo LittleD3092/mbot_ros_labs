@@ -92,6 +92,7 @@ def generate_launch_description():
                           # cover the patrol too
                           'look_first': LaunchConfiguration('look_first'),
                           'survey_priority': LaunchConfiguration('floor_first'),
+                          'manual_goals': LaunchConfiguration('manual_goals'),
                           'keep_walls': LaunchConfiguration('keep_walls'),
                           'return_after_sec': LaunchConfiguration('explore_time'),
                           'use_wall_map': 'true', 'stop_at_corners': 'true'}.items(),
@@ -239,6 +240,9 @@ def generate_launch_description():
                               description='exploring: look from here first, "x y deg, x y deg, ..." (map frame)'),
         DeclareLaunchArgument('floor_first', default_value='false',
                               description='look for boxes on all the floor before along the walls (Event 3)'),
+        DeclareLaunchArgument('manual_goals', default_value='false',
+                              description='mapping: you set the goals in RViz (2D Goal Pose); it goes home by itself '
+                                          'once every tag is seen, or after explore_time'),
         DeclareLaunchArgument('boxes_per_pair', default_value='1', description='boxes with the same IDs (Event 3: 2)'),
         DeclareLaunchArgument(
             'required_pairs',

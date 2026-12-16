@@ -65,11 +65,20 @@ assert turning_spot(0.31, 1.98, math.radians(-146), bx, by, [(px, py, 0.0)], for
 print('turning spot self-check OK')
 
 # The run-up to one crate past another (layout 29: crate 7 was turned 60 deg on the way to crate 3)
-from mbot_competition.warehouse import near_way
-assert near_way(0.37, 0.57, -0.03, 0.50, [(0.06, 0.62, 0.0)])            # beside the way: would be pushed
-assert not near_way(0.37, 0.57, -0.03, 0.50, [(0.06, 0.70, 0.0)])        # further off: fine
-assert not near_way(0.37, 0.57, -0.03, 0.50, [(-0.25, 0.48, 0.0)])       # behind the crate to pick up: fine
+from mbot_competition.warehouse import RUN_ROOM, safer_first, way_room
+assert way_room(0.37, 0.57, -0.03, 0.50, [(0.06, 0.62, 0.0)]) < RUN_ROOM            # beside the way: would be pushed
+assert way_room(0.37, 0.57, -0.03, 0.50, [(0.06, 0.70, 0.0)]) >= RUN_ROOM        # further off: fine
+assert way_room(0.37, 0.57, -0.03, 0.50, [(-0.25, 0.48, 0.0)]) >= RUN_ROOM       # behind the crate to pick up: fine
 print('run-up self-check OK')
+
+# Robot, 2026-12-16: 1/2 went first and 3/4 beside it was hit. Only crates close together change the order
+rooms = {(1, 3): 0.19, (3, 1): 0.38}
+pick_first = lambda todo, near: safer_first(todo, lambda i, j: {i, j} in near, lambda i, j: rooms.get((i, j), 0.0))
+assert pick_first([1, 5, 3, 7], [{1, 3}]) == 3 and pick_first([3, 1, 5, 7], [{1, 3}]) == 3
+assert pick_first([1, 5, 3, 7], []) == 1 and pick_first([5, 1, 3, 7], [{1, 3}]) == 5
+rooms = {(1, 3): 0.1, (3, 1): 0.2, (3, 5): 0.1, (5, 3): 0.2, (5, 1): 0.1, (1, 5): 0.2}      # each safer than the next: it must end
+assert pick_first([1, 3, 5], [{1, 3}, {3, 5}, {1, 5}]) in (1, 3, 5)
+print('pick order self-check OK')
 
 # The real arena, 2026-12-15: crate 7 beside the end of a wall. Coming from the west the robot hit that post
 from mbot_competition.warehouse import tight
@@ -112,6 +121,33 @@ def carried_through(gap):
 
 assert [carried_through(g) for g in (26, 19, 17)] == [CARRY_EXTRA, 0.06, FORK_EXTRA]
 print('doorway self-check OK')
+
+# Nothing but the time ends a run early: not a failed fork command, an error with one crate, or no room anywhere
+def run_with(events):
+    """The crates it tried, and whether all were placed. events: what happens to each try in turn, then 'ok'."""
+    tried, forks = [], iter([False])
+    w = Warehouse.__new__(Warehouse)
+
+    def pick(odd, anyway):
+        tried.append((odd, anyway))
+        what = events.pop(0) if events else 'ok'
+        if what == 'error':
+            raise KeyError('a TF hiccup')
+        return 'ok' if what == 'tight' and anyway else 'blocked' if what == 'tight' else what
+    w.__dict__.update(
+        problems=[], log=SimpleNamespace(**{k: (lambda *_: None) for k in ('info', 'warn', 'error')}), place='stack', carrying=False, walls=1,
+        crates={'green': {1: (0, 0, 0), 3: (0, 1, 0)}, 'red': {1: (2, 0, 0), 3: (1, 0, 0)}}, obstacles={('green', 1): 0, ('green', 3): 0},
+        m=SimpleNamespace(recover_localization=lambda: True, _capture_start=lambda: True, _spin_wait=lambda *_: True,
+                          cmd_pub=SimpleNamespace(publish=lambda _: None)),
+        fork=lambda _: next(forks, True), publish_map=lambda: None, next_up=lambda todo: todo[0], pick=pick,
+        put=lambda odd, others: ('placed', (2, 0, 0)))
+    return w.run(), tried
+
+
+assert run_with([]) == (True, [(1, False), (3, False)])
+assert run_with(['error', 'ok', 'failed']) == (True, [(1, False), (3, False), (1, False), (1, False)])
+assert run_with(['tight'] * 3) == (True, [(1, False), (3, False), (1, True), (3, False)])
+print('never give up self-check OK')
 
 # The sim's random start: in the red area, off the boxes, and not always the same
 for layout in range(8):

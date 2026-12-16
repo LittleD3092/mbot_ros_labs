@@ -110,6 +110,22 @@ int main() { setvbuf(stdout, nullptr, _IONBF, 0);
         if (stop) assert(std::fabs(heading_out + 135) < 12);
         if (stop) assert(drove_off < 0.01);
     }
+    // 2d) corner_decel (Event 3): slow at the corner, not full speed to a dead stop (a crate slid off the fork)
+    for (double decel : {0.0, 0.2}) {
+        PurePursuitController k;
+        k.stop_at_corners = true;
+        k.corner_decel = decel;
+        k.setPlan({P(1, 0), P(1, 1)}, 0, 0);
+        double x = 0, y = 0, th = 0, v = 0, drop = 0, t = 0;
+        for (; std::hypot(x - 1, y - 1) > 0.02 && t < 60; t += 0.05) {
+            auto cmd = k.computeVelocityCommands(x, y, th);
+            if (y < 0.5) drop = std::max(drop, v - cmd.linear.x);      // not the goal
+            v = cmd.linear.x;
+            th += cmd.angular.z * 0.05; x += v * std::cos(th) * 0.05; y += v * std::sin(th) * 0.05;
+        }
+        std::printf("90 deg corner, corner_decel %.1f: largest drop in speed %.2f m/s, %.1f s in all\n", decel, drop, t);
+        assert(t < 60 && (decel == 0.0 || drop < 0.08));
+    }
     // 3) near walls
     nav_msgs::msg::OccupancyGrid m;
     m.info.resolution = 0.05; m.info.width = 40; m.info.height = 40;

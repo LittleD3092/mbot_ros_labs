@@ -13,7 +13,7 @@ from launch.actions import (DeclareLaunchArgument, ExecuteProcess, GroupAction, 
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node, SetRemap
+from launch_ros.actions import Node, SetParameter, SetRemap
 
 SIM_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SIM_DIR)
@@ -42,7 +42,9 @@ def stack(context):
         'python3', os.path.join(SIM_DIR, 'physics_mbot.py'), '--ros-args',
         '-p', f'map_yaml:={folder}/world.yaml', '-p', f'tags_yaml:={folder}/boxes.yaml', '-p', f'seed:={seed}',
         '-p', f'start_x:={x:.4f}', '-p', f'start_y:={y:.4f}', '-p', f'start_theta:={yaw:.4f}',
-        '-p', f'viewer:={arg("viewer")}'])
+        '-p', f'viewer:={arg("viewer")}']
+        # RViz: the map starts at START, not where the robot does (crate: no map, odom is the start)
+        + ([] if crate != '' else ['-p', 'frame_x:=0.0', '-p', 'frame_y:=0.0', '-p', 'frame_theta:=0.0']))
     # The boxes, the tags (green while the camera reads them) and, as axes, where the robot takes them to be
     rviz = Node(package='rviz2', executable='rviz2', name='rviz2', output='log',
                 arguments=['-d', f'{folder}/view.rviz'], condition=IfCondition(arg('rviz')))
@@ -54,7 +56,7 @@ def stack(context):
         return [robot, rviz, no_map, TimerAction(period=5.0, actions=[pick])]
     # As in event3.launch.py
     navigation = GroupAction([
-        SetRemap('/scan', '/scan_filtered'), SetRemap('/cmd_vel', '/cmd_vel_nav'),
+        SetRemap('/scan', '/scan_filtered'), SetRemap('/cmd_vel', '/cmd_vel_nav'), SetParameter('corner_decel', 0.2),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(
                 get_package_share_directory('mbot_nav'), 'launch', 'navigation.launch.py')),
@@ -63,7 +65,8 @@ def stack(context):
     scan_filter = Node(package='mbot_competition', executable='scan_filter', name='scan_filter', output='screen')
     mission = Node(package='mbot_competition', executable='mission_runner', name='mbot_competition_mission',
                    output='screen', parameters=[{
-                       'mode': 'event3_warehouse', 'place': arg('place'), 'tag_positions_file': tags,
+                       'mode': 'event3_warehouse', 'place': arg('place'), 'reseat': LaunchConfiguration('reseat'),
+                       'tag_positions_file': tags,
                        'config': os.path.join(get_package_share_directory('mbot_competition'),
                                               'config', 'competition.yaml')}])
     return [robot, rviz, scan_filter, navigation, TimerAction(period=8.0, actions=[mission])]
@@ -73,6 +76,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('crate', default_value='', description='0-3: only pick up this green crate'),
         DeclareLaunchArgument('place', default_value='touch', description='touch | stack'),
+        DeclareLaunchArgument('reseat', default_value='true', description='as in event3.launch.py'),
         DeclareLaunchArgument('layout', default_value='', description='a number: random crates, instead of the picture\'s'),
         DeclareLaunchArgument('explored', default_value='',
                               description='folder with map.yaml and tags.yaml from explore_sim, instead of the true ones'),

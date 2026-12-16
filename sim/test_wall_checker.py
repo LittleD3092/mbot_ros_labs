@@ -88,7 +88,7 @@ def main():
     # inside the room and the floor
     visited = 0
     for _ in range(5):
-        for x, y, h in [v[:3] for v in node.vps]:
+        for x, y, h in [v[:3] for v in node.floor_vps + node.vps]:
             camera_at(node, x, y, h)
             node.look()
             visited += 1
@@ -188,9 +188,9 @@ def main():
     look()
     assert node.unchecked()[6, 36:41].all() and not node.unchecked()[9, 43]
     node.publish_viewpoints()
-    assert any(x > 1.3 and abs(math.cos(h) + 1) < 0.3 for x, _, h in [v[:3] for v in node.vps]), 'look at the other side'
+    assert any(x > 1.3 and abs(math.cos(h) + 1) < 0.3 for x, _, h in [v[:3] for v in node.floor_vps + node.vps]), 'look at the other side'
     for _ in range(5):                              # looking where spots() says checks nearly everything
-        for x, y, h in [v[:3] for v in node.vps]:
+        for x, y, h in [v[:3] for v in node.floor_vps + node.vps]:
             camera_at(node, x, y, h)
             look()
         node.publish_viewpoints()
@@ -217,6 +217,24 @@ def main():
         look()
         hit = node.seen & (np.abs(u - 0.3 * math.tan(math.radians(slant))) < 0.04) & wall
         assert hit.any() == seen, 'slanted %d deg' % slant
+    # The competition's arena: its dead ends, and no other square (from the top left, as in sim/event2_photo.py)
+    import tempfile
+    import event2_photo
+    from fake_mbot_core import World
+    folder = tempfile.mkdtemp()
+    event2_photo.main(folder)
+    w = World(folder + '/world.yaml')
+    m = OccupancyGrid()
+    m.info.resolution, m.info.width, m.info.height = w.res, w.w, w.h
+    m.info.origin.position.x, m.info.origin.position.y = w.ox, w.oy
+    m.data = np.where(w.occupied, 100, np.where(w.blocked, -1, 0)).astype(np.int8).ravel().tolist()
+    node.on_map(m)
+    middle = lambda c, r: node.to_rc((c + 0.5 - event2_photo.START[0]) * event2_photo.SQUARE,
+                                     (event2_photo.START[1] - r - 0.5) * event2_photo.SQUARE)
+    dead = {(c, r) for c in range(5) for r in range(4) if node.dead[middle(c, r)]}
+    assert dead == {(0, 0), (2, 0), (3, 0), (0, 2), (3, 3)}, dead
+    node.publish_viewpoints()
+    assert node.floor_vps and all(node.dead[v[3], v[4]].all() for v in node.floor_vps)
     print('wall_checker self-check OK')
     node.destroy_node()
     rclpy.shutdown()

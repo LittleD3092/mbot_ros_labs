@@ -58,6 +58,9 @@ public:
     // unseen box just past it (sim arena 7). Off for Event 1's speed run.
     bool stop_at_corners = false;
     double corner_passed = 0.05;  // m along the next segment: a corner the robot cut is behind it
+    // m/s^2: brake this gently for those corners, so a carried crate doesn't slide off the fork.
+    // 0: full speed up to the corner, then stop dead.
+    double corner_decel = 0.0;
 
 private:
     std::vector<geometry_msgs::msg::Pose2D> path_;  // waypoints not passed yet
@@ -72,6 +75,9 @@ private:
 
     geometry_msgs::msg::Twist pursue(double x, double y, double theta);  // pure pursuit, no check
     double clearanceAt(double x, double y) const;
+    static bool isSharp(const geometry_msgs::msg::Pose2D& before, const geometry_msgs::msg::Pose2D& at,
+                        const geometry_msgs::msg::Pose2D& after, double angle);
+    double distanceToCorner(double x, double y) const;  // m along the path to the next sharp one; infinity: none
 
     // Find the lookahead point; pops passed waypoints from path_.
     // Returns false if there is no path.
